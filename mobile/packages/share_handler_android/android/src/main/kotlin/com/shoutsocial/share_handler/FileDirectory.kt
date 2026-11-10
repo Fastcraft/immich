@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Date
 
@@ -31,7 +32,7 @@ object FileDirectory {
             // 1. Direct file URI
             if ("file".equals(uri.scheme, ignoreCase = true)) {
                 val path = uri.path
-                if (path != null && File(path).canRead()) {
+                if (path != null && isFileTrulyReadable(File(path))) {
                     return path
                 }
             }
@@ -45,9 +46,9 @@ object FileDirectory {
 
                     if ("primary".equals(type, ignoreCase = true) && split.size > 1) {
                         val primaryPath = "${Environment.getExternalStorageDirectory()}/${split[1]}"
-                        if (File(primaryPath).canRead()) return primaryPath
+                        if (isFileTrulyReadable(File(primaryPath))) return primaryPath
                         val appExtPath = "${context.getExternalFilesDir(null)}/${split[1]}"
-                        if (File(appExtPath).canRead()) return appExtPath
+                        if (isFileTrulyReadable(File(appExtPath))) return appExtPath
                     }
                     val path = getDataColumn(context, uri, null, null)
                     if (path != null) return path
@@ -56,7 +57,7 @@ object FileDirectory {
                         val id = DocumentsContract.getDocumentId(uri)
                         if (id.startsWith("raw:")) {
                             val rawPath = id.removePrefix("raw:")
-                            if (File(rawPath).canRead()) return rawPath
+                            if (isFileTrulyReadable(File(rawPath))) return rawPath
                         }
                         val numericId = id.substringAfter(':', id).toLongOrNull()
                         if (numericId != null) {
@@ -93,9 +94,9 @@ object FileDirectory {
 
             // 3. General Content URI (e.g. MediaStore, Photo Picker, Google Photos, Gallery, File Managers)
             if ("content".equals(uri.scheme, ignoreCase = true)) {
-                // Priority 1: Resolve underlying real file path without copying
+                // Priority 1: Resolve underlying real file path without copying (only if truly stream-readable and has valid extension)
                 val directPath = tryGetDirectFilePath(context, uri)
-                if (directPath != null) {
+                if (directPath != null && File(directPath).extension.isNotBlank()) {
                     Log.i(TAG, "Direct file path resolved without copy: $directPath")
                     return directPath
                 }
@@ -187,7 +188,7 @@ object FileDirectory {
                                 val path = cursor.getString(colIdx)
                                 if (!path.isNullOrBlank()) {
                                     val file = File(path)
-                                    if (file.exists() && file.canRead() && file.length() == expectedSize) {
+                                    if (file.length() == expectedSize && isFileTrulyReadable(file)) {
                                         return path
                                     }
                                 }
@@ -263,15 +264,27 @@ object FileDirectory {
         val (queriedName, uriLength) = queryDisplayNameAndSize(context, uri)
         var fileName = queriedName?.let { File(it).name }
 
-        val mimeType = context.contentResolver.getType(uri)
+        val mimeType = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        val defaultExt = when {
+            mimeType?.startsWith("video/") == true -> "mp4"
+            mimeType?.startsWith("image/") == true -> "jpg"
+            else -> "bin"
+        }
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: defaultExt
+
         if (fileName.isNullOrBlank()) {
             val prefix = when {
                 mimeType?.startsWith("image") == true -> "IMG"
                 mimeType?.startsWith("video") == true -> "VID"
                 else -> "FILE"
             }
-            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
             fileName = "${prefix}_${Date().time}.$ext"
+        } else if (File(fileName).extension.isBlank()) {
+            fileName = "${fileName.trimEnd('.')}.$ext"
         }
 
         val cacheSubDir = File(context.cacheDir, SHARE_CACHE_DIR)
@@ -289,7 +302,7 @@ object FileDirectory {
             return targetFile.absolutePath
         }
 
-        val tempFile = File(cacheSubDir, "$fileName.tmp_${System.nanoTime()}")
+        val tempFile = File(cacheSubDir, ".tmp_${System.nanoTime()}_$fileName")
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { fileOut ->
@@ -328,6 +341,24 @@ object FileDirectory {
         }
     }
 
+    /**
+     * Verifies that a file exists, is non-empty, and can actually be opened via FileInputStream
+     * (since File.canRead() can return true on Android 10+ Scoped Storage FUSE even when raw path
+     * open fails with EACCES when only URI permission or partial media access was granted).
+     */
+    private fun isFileTrulyReadable(file: File): Boolean {
+        return try {
+            if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) {
+                return false
+            }
+            FileInputStream(file).use { stream ->
+                stream.read() != -1
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun getDataColumn(
         context: Context,
         uri: Uri,
@@ -342,7 +373,7 @@ object FileDirectory {
                 val columnIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 if (columnIndex != -1) {
                     val path = cursor.getString(columnIndex)
-                    if (!path.isNullOrBlank() && File(path).canRead()) {
+                    if (!path.isNullOrBlank() && isFileTrulyReadable(File(path))) {
                         return path
                     }
                 }

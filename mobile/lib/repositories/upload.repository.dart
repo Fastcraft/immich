@@ -68,17 +68,29 @@ class UploadRepository {
     Client? httpClient,
   }) async {
     final String savedEndpoint = Store.get(StoreKey.serverEndpoint);
+    final String? accessToken = Store.tryGet(StoreKey.accessToken);
+
+    var ext = p.extension(originalFileName);
+    if (ext.isEmpty) {
+      ext = p.extension(file.path);
+    }
+    if (ext.isEmpty) {
+      ext = '.mp4';
+    }
+    final normalizedOriginalFileName = p.extension(originalFileName).isEmpty
+        ? p.setExtension(originalFileName, ext)
+        : originalFileName;
 
     final requestFields = Map<String, String>.from(fields);
-    if (!requestFields.containsKey('filename')) {
-      requestFields['filename'] = originalFileName;
+    if (!requestFields.containsKey('filename') || p.extension(requestFields['filename'] ?? '').isEmpty) {
+      requestFields['filename'] = normalizedOriginalFileName;
     }
 
-    final ext = p.extension(originalFileName);
-    final base = p.basenameWithoutExtension(originalFileName);
+    final base = p.basenameWithoutExtension(normalizedOriginalFileName);
     // Replace non-ASCII and header-unsafe characters with '_' for RFC-compliant HTTP headers
     final safeBase = base.replaceAll(RegExp(r'[^\x20-\x7E]'), '_').replaceAll(RegExp(r'["\\]'), '_').trim();
     final headerFileName = (safeBase.isEmpty ? 'upload' : safeBase) + ext;
+    final fileLength = await file.length();
 
     ProgressMultipartRequest buildRequest() {
       final request = ProgressMultipartRequest(
@@ -87,8 +99,14 @@ class UploadRepository {
         abortTrigger: cancelToken?.future,
         onProgress: onProgress,
       );
+      if (accessToken != null && accessToken.isNotEmpty) {
+        request.headers['x-immich-user-token'] = accessToken;
+        request.headers['Authorization'] = 'Bearer $accessToken';
+      }
       request.fields.addAll(requestFields);
-      request.files.add(MultipartFile("assetData", file.openRead(), file.lengthSync(), filename: headerFileName));
+      request.files.add(
+        MultipartFile("assetData", file.openRead(0, fileLength), fileLength, filename: headerFileName),
+      );
       return request;
     }
 

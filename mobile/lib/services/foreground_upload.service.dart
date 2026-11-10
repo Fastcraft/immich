@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_udid/flutter_udid.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/asset_metadata.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart' hide AssetVisibility;
@@ -449,18 +450,27 @@ class ForegroundUploadService {
     try {
       // ignore: avoid_slow_async_io
       final stats = await file.stat();
-      final fileCreatedAt = stats.changed;
-      final fileModifiedAt = stats.modified;
-      final filename = p.basename(file.path);
+      final fileModifiedAt = stats.modified.year > 1970 ? stats.modified : DateTime.now();
+      final fileCreatedAt = stats.changed.year > 1970 ? stats.changed : fileModifiedAt;
+      var filename = p.basename(file.path);
+      if (p.extension(filename).isEmpty) {
+        filename = '$filename.mp4';
+      }
+      var deviceId = Store.tryGet(StoreKey.deviceId);
+      if (deviceId == null || deviceId.isEmpty) {
+        deviceId = await FlutterUdid.consistentUdid;
+        await Store.put(StoreKey.deviceId, deviceId);
+      }
 
       final fields = {
         // deviceAssetId/deviceId required by server v2.7.5 and below (drop in v4.0 per #27818).
         'deviceAssetId': deviceAssetId,
-        'deviceId': Store.get(StoreKey.deviceId),
+        'deviceId': deviceId,
         'fileCreatedAt': fileCreatedAt.toUtc().toIso8601String(),
         'fileModifiedAt': fileModifiedAt.toUtc().toIso8601String(),
         'isFavorite': 'false',
         'duration': '0',
+        'filename': filename,
       };
 
       return await _uploadRepository.uploadFile(

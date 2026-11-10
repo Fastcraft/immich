@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/models/upload/share_intent_attachment.model.dart';
+import 'package:immich_mobile/providers/api.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
+import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/share_intent_service.dart';
 import 'package:logging/logging.dart';
@@ -14,6 +16,7 @@ final shareIntentUploadProvider = StateNotifierProvider<ShareIntentUploadStateNo
     ref.watch(appRouterProvider),
     ref.read(foregroundUploadServiceProvider),
     ref.read(shareIntentServiceProvider),
+    ref.read(apiServiceProvider),
   ),
 );
 
@@ -21,9 +24,15 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
   final AppRouter router;
   final ForegroundUploadService _foregroundUploadService;
   final ShareIntentService _shareIntentService;
+  final ApiService _apiService;
   final Logger _logger = Logger('ShareIntentUploadStateNotifier');
 
-  ShareIntentUploadStateNotifier(this.router, this._foregroundUploadService, this._shareIntentService) : super([]);
+  ShareIntentUploadStateNotifier(
+    this.router,
+    this._foregroundUploadService,
+    this._shareIntentService,
+    this._apiService,
+  ) : super([]);
 
   void init() {
     _shareIntentService.onSharedMedia = onSharedMedia;
@@ -37,7 +46,11 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
     router.removeWhere((route) => route.name == "ShareIntentRoute");
     clearAttachments();
     addAttachments(attachments);
-    unawaited(router.push(ShareIntentRoute(attachments: attachments)));
+    if (router.current.name == SplashScreenRoute.name) {
+      unawaited(router.replaceAll([const TabShellRoute(), ShareIntentRoute(attachments: attachments)]));
+    } else {
+      unawaited(router.push(ShareIntentRoute(attachments: attachments)));
+    }
   }
 
   void addAttachments(List<ShareIntentAttachment> attachments) {
@@ -74,6 +87,10 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
             attachment,
       ];
     }
+
+    try {
+      await _apiService.updateHeaders();
+    } catch (_) {}
 
     await _foregroundUploadService.uploadShareIntent(
       files,
