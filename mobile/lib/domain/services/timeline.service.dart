@@ -107,6 +107,7 @@ class TimelineService {
   StreamSubscription? _bucketSubscription;
 
   int _totalAssets = 0;
+  bool _disposed = false;
   int get totalAssets => _totalAssets;
 
   TimelineService(TimelineQuery query)
@@ -116,6 +117,10 @@ class TimelineService {
     _bucketSubscription = _bucketSource().listen((buckets) {
       unawaited(
         _mutex.run(() async {
+          if (_disposed) {
+            return;
+          }
+
           final totalAssets = buckets.fold<int>(0, (acc, bucket) => acc + bucket.assetCount);
 
           if (totalAssets == 0) {
@@ -133,7 +138,11 @@ class TimelineService {
               offset = _bufferOffset;
               count = math.min(_buffer.length, totalAssets - _bufferOffset);
             }
-            _buffer = await _assetSource(offset, count);
+            final loadedBuffer = await _assetSource(offset, count);
+            if (_disposed) {
+              return;
+            }
+            _buffer = loadedBuffer;
             _bufferOffset = offset;
           }
 
@@ -246,6 +255,7 @@ class TimelineService {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await _bucketSubscription?.cancel();
     _bucketSubscription = null;
     _buffer = [];

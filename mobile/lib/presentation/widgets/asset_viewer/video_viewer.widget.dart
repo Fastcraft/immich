@@ -48,7 +48,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   late final Future<VideoSource?> videoSource;
   Timer? _loadTimer;
   bool _isVideoReady = false;
-  bool _shouldPlayOnForeground = true;
+  bool _shouldPlayOnForeground = false;
 
   VideoPlayerNotifier get _notifier => ref.read(videoPlayerProvider(widget.asset.id).notifier);
 
@@ -74,6 +74,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     }
 
     // Prevent unnecessary loading when swiping between assets.
+    _loadTimer?.cancel();
     _loadTimer = Timer(const Duration(milliseconds: 200), _loadVideo);
   }
 
@@ -90,11 +91,16 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
     switch (state) {
       case AppLifecycleState.resumed:
-        if (_shouldPlayOnForeground) {
+        if (mounted && widget.isCurrent && _shouldPlayOnForeground) {
+          _shouldPlayOnForeground = false;
           await _notifier.play();
         }
       case AppLifecycleState.paused:
-        _shouldPlayOnForeground = await _controller?.isPlaying() ?? true;
+        if (!mounted || !widget.isCurrent) {
+          _shouldPlayOnForeground = false;
+          return;
+        }
+        _shouldPlayOnForeground = await _controller?.isPlaying() ?? false;
         if (_shouldPlayOnForeground && mounted) {
           await _notifier.pause();
         }

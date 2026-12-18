@@ -66,6 +66,8 @@ class _AssetPageState extends ConsumerState<AssetPage> {
   final _feedbackController = VideoPlaybackFeedbackController();
   bool _isSkipFeedbackActive = false;
   bool _isFastForwarding = false;
+  String? _fastForwardingAssetId;
+  bool _isLoadingAsset = false;
   Offset? _lastDoubleTapDownPosition;
 
   DragStartDetails? _dragStart;
@@ -110,17 +112,28 @@ class _AssetPageState extends ConsumerState<AssetPage> {
   }
 
   Future<void> _loadAssetAsync() async {
-    final asset = await ref.read(timelineServiceProvider).getAssetAsync(widget.index);
-    if (mounted && asset != null && _asset != asset) {
-      setState(() => _asset = asset);
+    if (_isLoadingAsset) {
+      return;
+    }
+    _isLoadingAsset = true;
+    try {
+      final asset = await ref.read(timelineServiceProvider).getAssetAsync(widget.index);
+      if (mounted && asset != null && _asset != asset) {
+        setState(() => _asset = asset);
+      }
+    } finally {
+      _isLoadingAsset = false;
     }
   }
 
   @override
   void dispose() {
     _feedbackController.onActiveChanged = null;
-    if (_isFastForwarding && _asset != null) {
-      ref.read(videoPlayerProvider(_asset!.id).notifier).setPlaybackSpeed(1.0);
+    final ffAssetId = _fastForwardingAssetId ?? _asset?.id;
+    if (_isFastForwarding && ffAssetId != null) {
+      try {
+        unawaited(ref.read(videoPlayerProvider(ffAssetId).notifier).setPlaybackSpeed(1.0));
+      } catch (_) {}
     }
     _scrollController.dispose();
     unawaited(_scaleBoundarySub?.cancel());
@@ -425,6 +438,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     if (_showingDetails || _dragStart != null) {
       return;
     }
+    _fastForwardingAssetId = asset.id;
     setState(() => _isFastForwarding = true);
     unawaited(ref.read(videoPlayerProvider(asset.id).notifier).setPlaybackSpeed(2.0));
     unawaited(HapticFeedback.mediumImpact());
@@ -434,6 +448,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     if (!_isFastForwarding) {
       return;
     }
+    _fastForwardingAssetId = null;
     setState(() => _isFastForwarding = false);
     unawaited(ref.read(videoPlayerProvider(asset.id).notifier).setPlaybackSpeed(1.0));
   }
@@ -484,7 +499,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       return sb.childSize.height * sb.initialScale;
     }
 
-    if (asset == null || asset.width == null || asset.height == null) {
+    if (asset == null || asset.width == null || asset.height == null || asset.width! <= 0 || asset.height! <= 0) {
       return maxHeight;
     }
 
@@ -547,7 +562,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
     return PhotoView.customChild(
       key: Key(asset.heroTag),
-      childSize: asset.width != null && asset.height != null
+      childSize: asset.width != null && asset.height != null && asset.width! > 0 && asset.height! > 0
           ? Size(asset.width!.toDouble(), asset.height!.toDouble())
           : null,
       onDragStart: _onDragStart,
@@ -678,7 +693,11 @@ class _AssetPageState extends ConsumerState<AssetPage> {
                     ],
                   ),
                 ),
-                if (showingOcr && displayAsset.width != null && displayAsset.height != null)
+                if (showingOcr &&
+                    displayAsset.width != null &&
+                    displayAsset.height != null &&
+                    displayAsset.width! > 0 &&
+                    displayAsset.height! > 0)
                   Positioned.fill(
                     child: OcrOverlay(
                       asset: displayAsset,

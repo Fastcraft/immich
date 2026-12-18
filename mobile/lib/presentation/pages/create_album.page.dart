@@ -214,7 +214,7 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
       lockedAssets: selectedAssets,
     );
 
-    if (assets == null || assets.isEmpty) {
+    if (!mounted || assets == null || assets.isEmpty) {
       return;
     }
 
@@ -233,7 +233,7 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
       ),
     );
 
-    if (assets == null || assets.isEmpty) {
+    if (!mounted || assets == null || assets.isEmpty) {
       return;
     }
 
@@ -252,7 +252,7 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
       ),
     );
 
-    if (assets == null || assets.isEmpty) {
+    if (!mounted || assets == null || assets.isEmpty) {
       return;
     }
 
@@ -474,9 +474,12 @@ class _AlbumViewerEditableDescription extends StatefulWidget {
 }
 
 class _AlbumViewerEditableDescriptionState extends State<_AlbumViewerEditableDescription> {
+  bool _hasText = false;
+
   @override
   void initState() {
     super.initState();
+    _hasText = widget.textController.text.isNotEmpty;
     widget.focusNode.addListener(_onFocusModeChange);
     widget.textController.addListener(_onTextChange);
   }
@@ -497,7 +500,12 @@ class _AlbumViewerEditableDescriptionState extends State<_AlbumViewerEditableDes
   }
 
   void _onTextChange() {
-    setState(() {});
+    final hasText = widget.textController.text.isNotEmpty;
+    if (hasText != _hasText) {
+      setState(() {
+        _hasText = hasText;
+      });
+    }
   }
 
   @override

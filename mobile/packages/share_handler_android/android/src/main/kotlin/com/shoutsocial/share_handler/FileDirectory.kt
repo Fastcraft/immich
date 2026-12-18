@@ -262,7 +262,11 @@ object FileDirectory {
      */
     private fun copyContentUriToCache(context: Context, uri: Uri): String? {
         val (queriedName, uriLength) = queryDisplayNameAndSize(context, uri)
-        var fileName = queriedName?.let { File(it).name }
+        var fileName = queriedName
+            ?.let { File(it).name }
+            ?.replace(Regex("""[:*?"<>|/]"""), "_")
+            ?.trim()
+            ?.takeIf { it != "." && it != ".." }
 
         val mimeType = try {
             context.contentResolver.getType(uri)

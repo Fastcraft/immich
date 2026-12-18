@@ -190,8 +190,8 @@ class ForegroundUploadService {
               await file.delete();
             } catch (_) {}
           }
-        } else if (!result.isCancelled && result.errorMessage != null) {
-          onError?.call(fileId, result.errorMessage!);
+        } else if (!result.isCancelled) {
+          onError?.call(fileId, result.errorMessage ?? 'Upload failed');
         }
       },
     );

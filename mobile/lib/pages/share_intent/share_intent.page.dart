@@ -10,6 +10,7 @@ import 'package:immich_mobile/models/upload/share_intent_attachment.model.dart';
 import 'package:immich_mobile/pages/common/large_leading_tile.dart';
 import 'package:immich_mobile/presentation/widgets/album/new_album_name_modal.widget.dart';
 import 'package:immich_mobile/providers/asset_viewer/share_intent_upload.provider.dart';
+import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/remote_album.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -177,11 +178,9 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
     final candidates = ref.watch(shareIntentUploadProvider);
 
     final isUploading = candidates.any((candidate) => candidate.status == UploadStatus.running);
-    final isUploaded =
-        candidates.isNotEmpty &&
-        candidates.every(
-          (candidate) => candidate.status == UploadStatus.complete || candidate.status == UploadStatus.failed,
-        );
+    final hasFailed = candidates.any((candidate) => candidate.status == UploadStatus.failed);
+    final allCompleted =
+        candidates.isNotEmpty && candidates.every((candidate) => candidate.status == UploadStatus.complete);
 
     void removeAttachment(ShareIntentAttachment attachment) {
       ref.read(shareIntentUploadProvider.notifier).removeAttachment(attachment);
@@ -192,30 +191,44 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
     }
 
     Future<void> upload() async {
-      final files = candidates.map((candidate) => candidate.file).toList();
-      final uploadedIds = await ref.read(shareIntentUploadProvider.notifier).uploadAll(files);
+      final filesToUpload = candidates
+          .where((candidate) => candidate.status != UploadStatus.complete)
+          .map((candidate) => candidate.file)
+          .toList(growable: false);
+      if (filesToUpload.isEmpty) {
+        return;
+      }
+
+      final uploadNotifier = ref.read(shareIntentUploadProvider.notifier);
+      final remoteAlbumNotifier = ref.read(remoteAlbumProvider.notifier);
+      final backgroundSync = ref.read(backgroundSyncProvider);
+      final selectedAlbum = _selectedAlbum;
+      final newAlbumTitle = _newAlbumTitle;
+      final newAlbumDescription = _newAlbumDescription;
+
+      final uploadedIds = await uploadNotifier.uploadAll(filesToUpload);
 
       if (uploadedIds.isNotEmpty) {
-        if (_selectedAlbum != null) {
+        if (selectedAlbum != null) {
           try {
-            await ref.read(remoteAlbumProvider.notifier).addAssets(_selectedAlbum!.id, uploadedIds);
-            if (context.mounted) {
+            await remoteAlbumNotifier.addAssets(selectedAlbum.id, uploadedIds);
+            if (mounted) {
               ImmichToast.show(
                 context: context,
-                msg: context.t.add_to_album_bottom_sheet_added(album: _selectedAlbum!.name),
+                msg: context.t.add_to_album_bottom_sheet_added(album: selectedAlbum.name),
               );
             }
           } catch (_) {
             // Error handling handled by provider
           }
-        } else if (_newAlbumTitle != null && _newAlbumTitle!.isNotEmpty) {
+        } else if (newAlbumTitle != null && newAlbumTitle.isNotEmpty) {
           try {
-            final album = await ref.read(remoteAlbumProvider.notifier).createAlbum(
-              title: _newAlbumTitle!,
-              description: _newAlbumDescription,
+            final album = await remoteAlbumNotifier.createAlbum(
+              title: newAlbumTitle,
+              description: newAlbumDescription,
               assetIds: uploadedIds,
             );
-            if (context.mounted && album != null) {
+            if (mounted && album != null) {
               ImmichToast.show(
                 context: context,
                 msg: context.t.add_to_album_bottom_sheet_added(album: album.name),
@@ -225,7 +238,8 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
             // Error handling handled by provider
           }
         }
-        unawaited(ref.read(remoteAlbumProvider.notifier).refresh());
+        unawaited(remoteAlbumNotifier.refresh());
+        unawaited(backgroundSync.syncRemote());
       }
     }
 
@@ -274,7 +288,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
             padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 16),
             child: LargeLeadingTile(
               onTap: () => toggleSelection(attachment),
-              disabled: isUploading || isUploaded,
+              disabled: isUploading || allCompleted,
               selected: selected,
               leading: Stack(
                 children: [
@@ -322,13 +336,15 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildAlbumSelectorCard(context, isUploading || isUploaded),
+              _buildAlbumSelectorCard(context, isUploading || allCompleted),
               const SizedBox(height: 12),
               SizedBox(
                 height: 48,
                 child: ElevatedButton(
-                  onPressed: (isUploading || isUploaded || candidates.isEmpty) ? null : upload,
-                  child: (isUploading || isUploaded) ? UploadingText(candidates: candidates) : Text(context.t.upload),
+                  onPressed: (isUploading || allCompleted || candidates.isEmpty) ? null : upload,
+                  child: (isUploading || allCompleted)
+                      ? UploadingText(candidates: candidates)
+                      : Text(hasFailed ? context.t.retry : context.t.upload),
                 ),
               ),
             ],

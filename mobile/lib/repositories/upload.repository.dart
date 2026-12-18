@@ -75,7 +75,7 @@ class UploadRepository {
       ext = p.extension(file.path);
     }
     if (ext.isEmpty) {
-      ext = '.mp4';
+      ext = await _detectExtensionFromBytes(file);
     }
     final normalizedOriginalFileName = p.extension(originalFileName).isEmpty
         ? p.setExtension(originalFileName, ext)
@@ -157,6 +157,57 @@ class UploadRepository {
       logger.warning("Error uploading $logContext: $error: $stackTrace");
       return UploadResult.error(errorMessage: error.toString());
     }
+  }
+
+  Future<String> _detectExtensionFromBytes(File file) async {
+    RandomAccessFile? raf;
+    try {
+      raf = await file.open();
+      final bytes = await raf.read(16);
+      if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+        return '.jpg';
+      }
+      if (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
+        return '.png';
+      }
+      if (bytes.length >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) {
+        return '.gif';
+      }
+      if (bytes.length >= 12 &&
+          bytes[0] == 0x52 &&
+          bytes[1] == 0x49 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x46 &&
+          bytes[8] == 0x57 &&
+          bytes[9] == 0x45 &&
+          bytes[10] == 0x42 &&
+          bytes[11] == 0x50) {
+        return '.webp';
+      }
+      if (bytes.length >= 12 && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70) {
+        final brand = String.fromCharCodes(bytes.sublist(8, 12));
+        if (brand == 'heic' || brand == 'heix' || brand == 'mif1' || brand == 'msf1') {
+          return '.heic';
+        }
+        if (brand == 'avif' || brand == 'avis') {
+          return '.avif';
+        }
+        if (brand == 'qt  ') {
+          return '.mov';
+        }
+        return '.mp4';
+      }
+      if (bytes.length >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) {
+        return '.mkv';
+      }
+    } catch (_) {
+      // Fall through to default extension
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+    }
+    return '.mp4';
   }
 }
 

@@ -398,7 +398,7 @@ class _MemoriesCollectionCard extends ConsumerWidget {
                       crossAxisSpacing: 8,
                       mainAxisSpacing: 8,
                       physics: const NeverScrollableScrollPhysics(),
-                      children: memories.take(4).map((memory) {
+                      children: memories.where((memory) => memory.assets.isNotEmpty).take(4).map((memory) {
                         return ClipRRect(
                           borderRadius: const BorderRadius.all(Radius.circular(10)),
                           child: Thumbnail.remote(

@@ -79,8 +79,8 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
 
   @override
   Widget build(BuildContext context) {
-    final cast = ref.watch(castProvider);
-    final isCasting = cast.isCasting;
+    final isCasting = ref.watch(castProvider.select((c) => c.isCasting));
+    final castState = isCasting ? ref.watch(castProvider.select((c) => c.castState)) : CastState.idle;
 
     final (position, duration) = isCasting
         ? ref.watch(castProvider.select((c) => (c.currentTime, c.duration)))
@@ -88,7 +88,7 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
 
     final videoStatus = ref.watch(_provider.select((v) => v.status));
     final isPlaying = isCasting
-        ? cast.castState == CastState.playing
+        ? castState == CastState.playing
         : videoStatus == VideoPlaybackStatus.playing || videoStatus == VideoPlaybackStatus.buffering;
     final isFinished = !isCasting && videoStatus == VideoPlaybackStatus.completed;
 
@@ -101,6 +101,8 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
 
     final notifier = ref.watch(_provider.notifier);
     final isLoaded = duration != Duration.zero;
+    final maxDuration = max(duration.inMicroseconds.toDouble(), 1.0);
+    final sliderValue = position.inMicroseconds.toDouble().clamp(0.0, maxDuration);
 
     return Padding(
       padding: const EdgeInsets.only(left: 16, right: 16, bottom: 12),
@@ -138,16 +140,27 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
             ],
           ),
           Slider(
-            value: min(position.inMicroseconds.toDouble(), duration.inMicroseconds.toDouble()),
+            value: sliderValue,
             min: 0,
-            max: max(duration.inMicroseconds.toDouble(), 1),
+            max: maxDuration,
             thumbColor: Colors.white,
             activeColor: Colors.white,
             inactiveColor: whiteOpacity75,
             padding: EdgeInsets.zero,
-            onChangeStart: (_) => notifier.hold(),
-            onChangeEnd: (_) => notifier.release(),
-            onChanged: isLoaded ? (value) => _onSeek(isCasting, value) : null,
+            onChangeStart: (_) {
+              _hideTimer.reset();
+              notifier.hold();
+            },
+            onChangeEnd: (_) {
+              _hideTimer.reset();
+              notifier.release();
+            },
+            onChanged: isLoaded
+                ? (value) {
+                    _hideTimer.reset();
+                    _onSeek(isCasting, value);
+                  }
+                : null,
           ),
         ],
       ),

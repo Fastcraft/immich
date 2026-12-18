@@ -43,6 +43,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   Timer? _seekTimer;
   Timer? _seekSettleTimer;
   Duration? _pendingSeekPosition;
+  Duration? _preSeekNativePosition;
   bool _isSeekingNative = false;
   VideoPlaybackStatus? _holdStatus;
 
@@ -54,6 +55,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
     _seekTimer?.cancel();
     _seekSettleTimer?.cancel();
     _pendingSeekPosition = null;
+    _preSeekNativePosition = null;
     unawaited(WakelockPlus.disable());
     _controller = null;
 
@@ -135,6 +137,8 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       return;
     }
 
+    _preSeekNativePosition =
+        controller.playbackInfo != null ? Duration(milliseconds: controller.playbackInfo!.position) : null;
     _isSeekingNative = true;
     try {
       await controller.seekTo(target.inMilliseconds);
@@ -147,9 +151,10 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       _isSeekingNative = false;
       if (mounted && !(_seekTimer?.isActive ?? false)) {
         _seekSettleTimer?.cancel();
-        _seekSettleTimer = Timer(const Duration(seconds: 5), () {
+        _seekSettleTimer = Timer(const Duration(milliseconds: 2500), () {
           if (mounted && !(_seekTimer?.isActive ?? false) && !_isSeekingNative) {
             _pendingSeekPosition = null;
+            _preSeekNativePosition = null;
           }
         });
       }
@@ -312,13 +317,19 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
     final position = Duration(milliseconds: playbackInfo.position);
     final pendingTarget = _pendingSeekPosition;
     if (pendingTarget != null) {
+      final isNearTarget = (position - pendingTarget).abs() <= const Duration(milliseconds: 2500);
+      final movedSignificantlyTowardTarget =
+          _preSeekNativePosition != null &&
+          (position - _preSeekNativePosition!).abs() >= const Duration(milliseconds: 1500) &&
+          (position - pendingTarget).abs() < (_preSeekNativePosition! - pendingTarget).abs();
       // Ignore stale pre-seek position updates from the native 8ms timer until the player
       // actually catches up to the target seek position (or the settle timer expires).
-      if ((position - pendingTarget).abs() > const Duration(milliseconds: 2500)) {
+      if (!isNearTarget && !movedSignificantlyTowardTarget) {
         return;
       }
       _seekSettleTimer?.cancel();
       _pendingSeekPosition = null;
+      _preSeekNativePosition = null;
     }
 
     if (state.position == position) {
@@ -360,6 +371,9 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   void onNativePlaybackEnded() {
+    _seekSettleTimer?.cancel();
+    _pendingSeekPosition = null;
+    _preSeekNativePosition = null;
     unawaited(WakelockPlus.disable());
     _bufferingTimer?.cancel();
   }
