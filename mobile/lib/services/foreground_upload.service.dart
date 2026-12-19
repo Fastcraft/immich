@@ -167,9 +167,20 @@ class ForegroundUploadService {
     if (files.isEmpty) {
       return;
     }
+    const largeFileThresholdBytes = 100 * 1024 * 1024;
+    var hasLargeFile = false;
+    for (final file in files) {
+      try {
+        if (await file.length() >= largeFileThresholdBytes) {
+          hasLargeFile = true;
+          break;
+        }
+      } catch (_) {}
+    }
     await _executeWithWorkerPool<File>(
       items: files,
       cancelToken: cancelToken,
+      concurrentWorkers: hasLargeFile ? 1 : 3,
       clearCacheBeforeStart: false,
       processItem: (file) async {
         final fileId = p.hash(file.path).toString();

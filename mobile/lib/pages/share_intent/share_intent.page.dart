@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:io';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/album/album.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
@@ -14,6 +17,7 @@ import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/remote_album.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
+import 'package:immich_mobile/utils/bytes_units.dart';
 import 'package:immich_mobile/utils/url_helper.dart';
 import 'package:immich_mobile/widgets/common/immich_toast.dart';
 
@@ -29,6 +33,7 @@ class ShareIntentPage extends ConsumerStatefulWidget {
 
 class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
   RemoteAlbum? _selectedAlbum;
+  RemoteAlbum? _completedAlbum;
   String? _newAlbumTitle;
   String? _newAlbumDescription;
 
@@ -181,6 +186,10 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
     final hasFailed = candidates.any((candidate) => candidate.status == UploadStatus.failed);
     final allCompleted =
         candidates.isNotEmpty && candidates.every((candidate) => candidate.status == UploadStatus.complete);
+    final totalBytes = candidates.fold<int>(0, (sum, c) => sum + c.fileLength);
+    final subtitleText = candidates.isNotEmpty && totalBytes > 0
+        ? '$currentEndpoint • ${formatHumanReadableBytes(totalBytes, 1)}'
+        : currentEndpoint;
 
     void removeAttachment(ShareIntentAttachment attachment) {
       ref.read(shareIntentUploadProvider.notifier).removeAttachment(attachment);
@@ -213,6 +222,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
           try {
             await remoteAlbumNotifier.addAssets(selectedAlbum.id, uploadedIds);
             if (mounted) {
+              setState(() => _completedAlbum = selectedAlbum);
               ImmichToast.show(
                 context: context,
                 msg: context.t.add_to_album_bottom_sheet_added(album: selectedAlbum.name),
@@ -229,6 +239,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
               assetIds: uploadedIds,
             );
             if (mounted && album != null) {
+              setState(() => _completedAlbum = album);
               ImmichToast.show(
                 context: context,
                 msg: context.t.add_to_album_bottom_sheet_added(album: album.name),
@@ -265,7 +276,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
           children: [
             Text(context.t.upload_to_immich(count: candidates.length)),
             Text(
-              currentEndpoint,
+              subtitleText,
               style: context.textTheme.labelMedium?.copyWith(color: context.colorScheme.onSurface.withAlpha(200)),
             ),
           ],
@@ -296,11 +307,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
                     borderRadius: const BorderRadius.all(Radius.circular(16)),
                     child: attachment.isImage
                         ? Image.file(attachment.file, width: 64, height: 64, cacheWidth: 192, fit: BoxFit.cover)
-                        : const SizedBox(
-                            width: 64,
-                            height: 64,
-                            child: Center(child: Icon(Icons.videocam, color: Colors.white)),
-                          ),
+                        : _ShareVideoThumbnail(path: attachment.path),
                   ),
                   if (attachment.isImage)
                     const Positioned(
@@ -338,6 +345,22 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
             children: [
               _buildAlbumSelectorCard(context, isUploading || allCompleted),
               const SizedBox(height: 12),
+              if (allCompleted && _completedAlbum != null) ...[
+                SizedBox(
+                  height: 44,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      final targetAlbum = _completedAlbum!;
+                      unawaited(
+                        context.router.replaceAll([const TabShellRoute(), RemoteAlbumRoute(album: targetAlbum)]),
+                      );
+                    },
+                    icon: const Icon(Icons.photo_album_rounded, size: 20),
+                    label: Text(context.t.view_album),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               SizedBox(
                 height: 48,
                 child: ElevatedButton(
@@ -592,5 +615,110 @@ class UploadStatusIcon extends StatelessWidget {
     };
 
     return statusIcon;
+  }
+}
+
+class _ShareVideoThumbnail extends StatefulWidget {
+  const _ShareVideoThumbnail({required this.path});
+
+  final String path;
+
+  @override
+  State<_ShareVideoThumbnail> createState() => _ShareVideoThumbnailState();
+}
+
+class _ShareVideoThumbnailState extends State<_ShareVideoThumbnail> {
+  static const _channel = MethodChannel('com.shoutsocial.share_handler/video_thumbnail');
+  static const _maxCacheEntries = 30;
+  static final _cache = LinkedHashMap<String, Uint8List?>();
+
+  Uint8List? _bytes;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadThumbnail();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ShareVideoThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) {
+      _bytes = null;
+      _loaded = false;
+      _loadThumbnail();
+    }
+  }
+
+  Future<void> _loadThumbnail() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    if (_cache.containsKey(widget.path)) {
+      final cached = _cache.remove(widget.path);
+      _cache[widget.path] = cached;
+      if (mounted) {
+        setState(() {
+          _bytes = cached;
+          _loaded = true;
+        });
+      }
+      return;
+    }
+
+    try {
+      final result = await _channel.invokeMethod<Uint8List>('getVideoThumbnail', {'path': widget.path});
+      _cache[widget.path] = result;
+      while (_cache.length > _maxCacheEntries) {
+        _cache.remove(_cache.keys.first);
+      }
+      if (mounted) {
+        setState(() {
+          _bytes = result;
+          _loaded = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loaded = true);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    return SizedBox(
+      width: 64,
+      height: 64,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (bytes != null && bytes.isNotEmpty)
+            Image.memory(bytes, width: 64, height: 64, cacheWidth: 192, fit: BoxFit.cover)
+          else
+            ColoredBox(
+              color: Colors.black26,
+              child: Center(
+                child: Icon(_loaded ? Icons.videocam : Icons.videocam_outlined, color: Colors.white),
+              ),
+            ),
+          if (bytes != null && bytes.isNotEmpty)
+            Positioned(
+              right: 4,
+              bottom: 4,
+              child: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 16),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }

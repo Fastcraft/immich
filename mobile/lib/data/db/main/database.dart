@@ -407,6 +407,16 @@ class Drift extends $Drift {
       await customStatement('PRAGMA busy_timeout = 30000'); // 30s
       await customStatement('PRAGMA cache_size = -32000'); // 32MB
       await customStatement('PRAGMA temp_store = MEMORY');
+      try {
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_remote_asset_owner_uploaded '
+          'ON remote_asset_entity (owner_id, deleted_at, visibility, uploaded_at DESC)',
+        );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_remote_asset_owner_favorite_uploaded '
+          'ON remote_asset_entity (owner_id, is_favorite, deleted_at, uploaded_at DESC)',
+        );
+      } catch (_) {}
     },
   );
 }

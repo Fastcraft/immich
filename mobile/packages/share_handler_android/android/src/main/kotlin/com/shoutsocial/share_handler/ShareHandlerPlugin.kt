@@ -3,10 +3,15 @@ package com.shoutsocial.share_handler
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.ThumbnailUtils
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
+import android.util.Size
 import android.webkit.MimeTypeMap
 
 import androidx.annotation.NonNull
@@ -27,10 +32,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 private const val TAG = "ShareHandlerPlugin"
 private const val kEventsChannel = "com.shoutsocial.share_handler/sharedMediaStream"
+private const val kThumbnailChannel = "com.shoutsocial.share_handler/video_thumbnail"
 
 /** ShareHandlerPlugin */
 class ShareHandlerPlugin : FlutterPlugin, Messages.ShareHandlerApi, EventChannel.StreamHandler, ActivityAware,
@@ -43,6 +50,7 @@ class ShareHandlerPlugin : FlutterPlugin, Messages.ShareHandlerApi, EventChannel
   private var pendingStreamMedia: Messages.SharedMedia? = null
   private var eventChannel: EventChannel? = null
   private var eventSink: EventChannel.EventSink? = null
+  private var thumbnailChannel: MethodChannel? = null
 
   private var binding: ActivityPluginBinding? = null
   private lateinit var applicationContext: Context
@@ -56,11 +64,60 @@ class ShareHandlerPlugin : FlutterPlugin, Messages.ShareHandlerApi, EventChannel
 
     eventChannel = EventChannel(messenger, kEventsChannel)
     eventChannel?.setStreamHandler(this)
+
+    thumbnailChannel = MethodChannel(messenger, kThumbnailChannel)
+    thumbnailChannel?.setMethodCallHandler { call, result ->
+      when (call.method) {
+        "getVideoThumbnail" -> {
+          val path = call.argument<String>("path")
+          if (path.isNullOrBlank()) {
+            result.success(null)
+          } else {
+            pluginScope.launch {
+              val bytes = generateVideoThumbnailBytes(path)
+              withContext(Dispatchers.Main) {
+                result.success(bytes)
+              }
+            }
+          }
+        }
+        else -> result.notImplemented()
+      }
+    }
   }
 
   override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
     Messages.ShareHandlerApi.setup(binding.binaryMessenger, null)
+    thumbnailChannel?.setMethodCallHandler(null)
+    thumbnailChannel = null
     pluginScope.cancel()
+  }
+
+  private fun generateVideoThumbnailBytes(path: String): ByteArray? {
+    var bitmap: Bitmap? = null
+    return try {
+      val file = File(path)
+      if (!file.exists() || !file.isFile) {
+        return null
+      }
+      bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ThumbnailUtils.createVideoThumbnail(file, Size(192, 192), null)
+      } else {
+        @Suppress("DEPRECATION")
+        ThumbnailUtils.createVideoThumbnail(path, MediaStore.Images.Thumbnails.MINI_KIND)
+      }
+      if (bitmap == null) {
+        return null
+      }
+      val output = ByteArrayOutputStream()
+      bitmap.compress(Bitmap.CompressFormat.JPEG, 75, output)
+      output.toByteArray()
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to generate video thumbnail for: $path", e)
+      null
+    } finally {
+      bitmap?.recycle()
+    }
   }
 
   override fun getInitialSharedMedia(result: Messages.Result<Messages.SharedMedia>?) {

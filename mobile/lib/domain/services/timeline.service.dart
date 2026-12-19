@@ -62,7 +62,8 @@ class TimelineFactory {
 
   TimelineService remoteAssets(String userId) => TimelineService(_timelineRepository.remote(userId, groupBy));
 
-  TimelineService recentlyAdded(String userId) => TimelineService(_timelineRepository.recentlyAdded(userId, groupBy));
+  TimelineService recentlyAdded(String userId, {AssetType? typeFilter}) =>
+      TimelineService(_timelineRepository.recentlyAdded(userId, groupBy, typeFilter: typeFilter));
 
   TimelineService favorite(String userId, {SortAssetsBy sortBy = SortAssetsBy.taken}) =>
       TimelineService(_timelineRepository.favorite(userId, groupBy, sortBy: sortBy));

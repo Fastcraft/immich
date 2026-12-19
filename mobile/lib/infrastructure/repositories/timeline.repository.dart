@@ -369,11 +369,17 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
     origin: TimelineOrigin.remoteAssets,
   );
 
-  TimelineQuery recentlyAdded(String userId, GroupAssetsBy groupBy) => _remoteQueryBuilder(
-    filter: (row) =>
-        row.deletedAt.isNull() &
-        row.ownerId.equals(userId) &
-        (row.visibility.equalsValue(AssetVisibility.timeline) | row.visibility.equalsValue(AssetVisibility.archive)),
+  TimelineQuery recentlyAdded(String userId, GroupAssetsBy groupBy, {AssetType? typeFilter}) => _remoteQueryBuilder(
+    filter: (row) {
+      var expr =
+          row.deletedAt.isNull() &
+          row.ownerId.equals(userId) &
+          (row.visibility.equalsValue(AssetVisibility.timeline) | row.visibility.equalsValue(AssetVisibility.archive));
+      if (typeFilter != null) {
+        expr = expr & row.type.equalsValue(typeFilter);
+      }
+      return expr;
+    },
     origin: TimelineOrigin.recentlyAdded,
     groupBy: groupBy,
     joinLocal: true,
