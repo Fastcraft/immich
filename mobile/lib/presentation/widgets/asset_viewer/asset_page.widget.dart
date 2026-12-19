@@ -132,7 +132,9 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     final ffAssetId = _fastForwardingAssetId ?? _asset?.id;
     if (_isFastForwarding && ffAssetId != null) {
       try {
-        unawaited(ref.read(videoPlayerProvider(ffAssetId).notifier).setPlaybackSpeed(1.0));
+        final notifier = ref.read(videoPlayerProvider(ffAssetId).notifier);
+        final baseSpeed = ref.read(videoPlayerProvider(ffAssetId)).playbackSpeed;
+        unawaited(notifier.setPlaybackSpeed(baseSpeed, temporary: true));
       } catch (_) {}
     }
     _scrollController.dispose();
@@ -390,19 +392,20 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       return;
     }
 
-    const tenSeconds = Duration(seconds: 10);
+    final configuredSkip = ref.read(appConfigProvider).viewer.skipSeconds.clamp(5, 30);
+    final skipDuration = Duration(seconds: configuredSkip);
     const startThreshold = Duration(milliseconds: 150);
-    final endMargin = effectiveDuration >= tenSeconds
+    final endMargin = effectiveDuration >= skipDuration
         ? const Duration(milliseconds: 1000)
         : const Duration(milliseconds: 250);
 
-    if (effectiveDuration < tenSeconds) {
-      // For short videos (<10s), jump safely to beginning or near end without crashing
+    if (effectiveDuration < skipDuration) {
+      // For short videos (<skipDuration), jump safely to beginning or near end without crashing
       if (isLeftSide) {
         if (currentPosition <= startThreshold) {
           return;
         }
-        final skipSeconds = (currentPosition.inMilliseconds / 1000).ceil().clamp(1, 10);
+        final skipSeconds = (currentPosition.inMilliseconds / 1000).ceil().clamp(1, configuredSkip);
         notifier.seekTo(Duration.zero);
         _feedbackController.triggerSkip(SkipDirection.rewind, seconds: skipSeconds);
       } else {
@@ -410,25 +413,25 @@ class _AssetPageState extends ConsumerState<AssetPage> {
           return;
         }
         final remaining = effectiveDuration - currentPosition;
-        final skipSeconds = (remaining.inMilliseconds / 1000).ceil().clamp(1, 10);
+        final skipSeconds = (remaining.inMilliseconds / 1000).ceil().clamp(1, configuredSkip);
         final safeEnd = effectiveDuration > endMargin ? effectiveDuration - endMargin : Duration.zero;
         notifier.seekTo(safeEnd);
         _feedbackController.triggerSkip(SkipDirection.forward, seconds: skipSeconds);
       }
     } else {
-      // For regular videos (>=10s)
+      // For regular videos (>=skipDuration)
       if (isLeftSide) {
         if (currentPosition <= startThreshold) {
           return;
         }
-        notifier.seekRelative(-tenSeconds, fallbackDuration: effectiveDuration);
-        _feedbackController.triggerSkip(SkipDirection.rewind);
+        notifier.seekRelative(-skipDuration, fallbackDuration: effectiveDuration);
+        _feedbackController.triggerSkip(SkipDirection.rewind, seconds: configuredSkip);
       } else {
         if (currentPosition >= effectiveDuration - endMargin) {
           return;
         }
-        notifier.seekRelative(tenSeconds, fallbackDuration: effectiveDuration);
-        _feedbackController.triggerSkip(SkipDirection.forward);
+        notifier.seekRelative(skipDuration, fallbackDuration: effectiveDuration);
+        _feedbackController.triggerSkip(SkipDirection.forward, seconds: configuredSkip);
       }
     }
     unawaited(HapticFeedback.lightImpact());
@@ -440,7 +443,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     }
     _fastForwardingAssetId = asset.id;
     setState(() => _isFastForwarding = true);
-    unawaited(ref.read(videoPlayerProvider(asset.id).notifier).setPlaybackSpeed(2.0));
+    unawaited(ref.read(videoPlayerProvider(asset.id).notifier).setPlaybackSpeed(2.0, temporary: true));
     unawaited(HapticFeedback.mediumImpact());
   }
 
@@ -450,7 +453,9 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     }
     _fastForwardingAssetId = null;
     setState(() => _isFastForwarding = false);
-    unawaited(ref.read(videoPlayerProvider(asset.id).notifier).setPlaybackSpeed(1.0));
+    final notifier = ref.read(videoPlayerProvider(asset.id).notifier);
+    final baseSpeed = ref.read(videoPlayerProvider(asset.id)).playbackSpeed;
+    unawaited(notifier.setPlaybackSpeed(baseSpeed, temporary: true));
   }
 
   void _onVideoLongPressCancel(BaseAsset asset) {

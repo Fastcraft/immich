@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -17,6 +18,8 @@ abstract class VideoPlayerState with _$VideoPlayerState {
     required Duration position,
     required Duration duration,
     required VideoPlaybackStatus status,
+    @Default(1.0) double playbackSpeed,
+    @Default(false) bool isMuted,
   }) = _VideoPlayerState;
 }
 
@@ -30,13 +33,17 @@ final videoPlayerProvider = StateNotifierProvider.autoDispose.family<VideoPlayer
   ref,
   name,
 ) {
-  return VideoPlayerNotifier();
+  return VideoPlayerNotifier(name);
 });
 
 class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   static final _log = Logger('VideoPlayerNotifier');
+  static const int _maxResumeEntries = 200;
+  static final LinkedHashMap<String, Duration> _resumePositions = LinkedHashMap<String, Duration>();
 
-  VideoPlayerNotifier() : super(_defaultState);
+  final String assetId;
+
+  VideoPlayerNotifier(this.assetId) : super(_defaultState);
 
   NativeVideoPlayerController? _controller;
   Timer? _bufferingTimer;
@@ -51,6 +58,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
 
   @override
   void dispose() {
+    _saveResumePosition(effectivePosition, state.duration);
     _bufferingTimer?.cancel();
     _seekTimer?.cancel();
     _seekSettleTimer?.cancel();
@@ -60,6 +68,35 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
     _controller = null;
 
     super.dispose();
+  }
+
+  void _saveResumePosition(Duration position, Duration duration) {
+    if (duration < const Duration(seconds: 15)) {
+      return;
+    }
+    if (position >= const Duration(seconds: 3) && duration - position >= const Duration(seconds: 3)) {
+      _resumePositions.remove(assetId);
+      _resumePositions[assetId] = position;
+      while (_resumePositions.length > _maxResumeEntries) {
+        _resumePositions.remove(_resumePositions.keys.first);
+      }
+    } else if (duration - position < const Duration(seconds: 3)) {
+      _resumePositions.remove(assetId);
+    }
+  }
+
+  Future<void> restoreSavedPositionIfAny() async {
+    if (!mounted || _controller == null) {
+      return;
+    }
+    final saved = _resumePositions[assetId];
+    if (saved == null || state.duration < const Duration(seconds: 15)) {
+      return;
+    }
+    if (saved >= const Duration(seconds: 3) && saved < state.duration - const Duration(seconds: 3)) {
+      seekTo(saved);
+      await _flushSeek();
+    }
   }
 
   void attachController(NativeVideoPlayerController controller) {
@@ -84,6 +121,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
     }
 
     _bufferingTimer?.cancel();
+    _saveResumePosition(effectivePosition, state.duration);
 
     try {
       await _controller!.pause();
@@ -215,6 +253,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   Future<void> restart() async {
+    _resumePositions.remove(assetId);
     seekTo(Duration.zero);
     await play();
   }
@@ -225,6 +264,14 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
     } catch (e) {
       _log.warning('Error setting volume: $e');
     }
+  }
+
+  Future<void> toggleMute() async {
+    final nextMuted = !state.isMuted;
+    if (mounted) {
+      state = state.copyWith(isMuted: nextMuted);
+    }
+    await setVolume(nextMuted ? 0.0 : 1.0);
   }
 
   Future<void> setLoop(bool loop) async {
@@ -259,7 +306,10 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
     seekTo(Duration(milliseconds: clampedMs));
   }
 
-  Future<void> setPlaybackSpeed(double speed) async {
+  Future<void> setPlaybackSpeed(double speed, {bool temporary = false}) async {
+    if (!temporary && mounted && state.playbackSpeed != speed) {
+      state = state.copyWith(playbackSpeed: speed);
+    }
     try {
       await _controller?.setPlaybackSpeed(speed);
     } catch (e) {
@@ -344,6 +394,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       position: position,
       status: state.status == VideoPlaybackStatus.buffering ? VideoPlaybackStatus.playing : state.status,
     );
+    _saveResumePosition(position, state.duration);
   }
 
   void onNativeStatusChanged() {
@@ -361,6 +412,9 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       case VideoPlaybackStatus.playing:
         unawaited(WakelockPlus.enable());
         _startBufferingTimer();
+      case VideoPlaybackStatus.completed:
+        _resumePositions.remove(assetId);
+        onNativePlaybackEnded();
       default:
         onNativePlaybackEnded();
     }

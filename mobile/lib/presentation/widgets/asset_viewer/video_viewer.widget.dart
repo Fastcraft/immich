@@ -237,6 +237,24 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
 
     setState(() => _isVideoReady = true);
 
+    if (!widget.asset.isMotionPhoto) {
+      await _notifier.restoreSavedPositionIfAny();
+      if (!mounted || !widget.isCurrent) {
+        return;
+      }
+      final playerState = ref.read(videoPlayerProvider(widget.asset.id));
+      if (playerState.playbackSpeed != 1.0) {
+        await _notifier.setPlaybackSpeed(playerState.playbackSpeed, temporary: true);
+      }
+      if (playerState.isMuted) {
+        await _notifier.setVolume(0.0);
+      }
+    }
+
+    if (!mounted || !widget.isCurrent) {
+      return;
+    }
+
     if (ref.read(assetViewerProvider).showingDetails) {
       return;
     }

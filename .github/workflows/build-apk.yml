@@ -3,6 +3,9 @@ name: Build Android APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build Android APK
@@ -47,10 +50,36 @@ jobs:
 
       - name: Build Android APK
         working-directory: ./mobile
-        run: flutter build apk --release --no-tree-shake-icons
+        run: flutter build apk --release --split-per-abi --no-tree-shake-icons
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: immich-release-apk
           path: mobile/build/app/outputs/flutter-apk/*.apk
+
+      - name: Publish GitHub Prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(grep '^version:' mobile/pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          FULL_VERSION=$(grep '^version:' mobile/pubspec.yaml | awk '{print $2}')
+          TAG="v${VERSION}-b${{ github.run_number }}"
+          RELEASE_NAME="Immich Mobile ${FULL_VERSION} (Build #${{ github.run_number }})"
+          APKS=()
+          for f in mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk; do
+            if [ -f "$f" ]; then
+              APKS+=("$f")
+            fi
+          done
+          if [ ${#APKS[@]} -gt 0 ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${APKS[@]}" --clobber
+            else
+              gh release create "$TAG" "${APKS[@]}" \
+                --title "$RELEASE_NAME" \
+                --notes "Automated build #${{ github.run_number }} (${GITHUB_SHA::7}) with split-ABI APKs (arm64-v8a lightweight & armeabi-v7a 32-bit)." \
+                --prerelease \
+                --target "$GITHUB_SHA"
+            fi
+          fi
