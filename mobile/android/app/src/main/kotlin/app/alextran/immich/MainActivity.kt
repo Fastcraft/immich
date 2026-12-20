@@ -180,6 +180,23 @@ class MainActivity : FlutterFragmentActivity() {
       "app.alextran.immich/video_editor_preview",
       VideoEditorPreviewFactory(flutterEngine.dartExecutor.binaryMessenger),
     )
+
+    // Clean up orphaned temp files older than 2 hours in case the app was killed mid-operation
+    captureExecutor.execute {
+      val cutoffMs = System.currentTimeMillis() - 7_200_000L
+      listOf("video_editor", "frame_captures").forEach { dirName ->
+        val dir = File(cacheDir, dirName)
+        if (dir.isDirectory) {
+          dir.listFiles()?.forEach { f ->
+            try {
+              if (f.isFile && f.lastModified() < cutoffMs) {
+                f.delete()
+              }
+            } catch (_: Exception) {}
+          }
+        }
+      }
+    }
   }
 
   private fun extractFrame(src: String, isNet: Boolean, hdrs: Map<String, String>, timeUs: Long): Bitmap? {

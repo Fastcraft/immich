@@ -6,7 +6,6 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
@@ -17,6 +16,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.alextran.immich.core.HttpClientManager
 import io.flutter.plugin.common.BinaryMessenger
@@ -110,6 +110,7 @@ class VideoEditorPreviewView(
       ExoPlayer.Builder(context).build()
     }
 
+    player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
     player.setVideoTextureView(textureView)
     player.addListener(
       object : Player.Listener {

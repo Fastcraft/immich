@@ -56,6 +56,7 @@ class VideoEditorHelper(
       ?: emptyMap()
     val startMs = (call.argument<Number>("startMs"))?.toLong() ?: 0L
     val endMs = (call.argument<Number>("endMs"))?.toLong() ?: -1L
+    val totalDurationMs = (call.argument<Number>("totalDurationMs"))?.toLong() ?: 0L
     val rotationDegrees = (call.argument<Number>("rotationDegrees"))?.toInt() ?: 0
     val flipHorizontal = call.argument<Boolean>("flipHorizontal") ?: false
     val flipVertical = call.argument<Boolean>("flipVertical") ?: false
@@ -68,10 +69,10 @@ class VideoEditorHelper(
     isCancelled = false
 
     if (isNetwork) {
-      downloadAndTransform(source, headers, startMs, endMs, rotationDegrees, flipHorizontal, flipVertical, result)
+      downloadAndTransform(source, headers, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
     } else {
       mainHandler.post {
-        startTransform(File(source), isDownloadedTemp = false, startMs, endMs, rotationDegrees, flipHorizontal, flipVertical, result)
+        startTransform(File(source), isDownloadedTemp = false, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
       }
     }
   }
@@ -95,6 +96,7 @@ class VideoEditorHelper(
     headers: Map<String, String>,
     startMs: Long,
     endMs: Long,
+    totalDurationMs: Long,
     rotationDegrees: Int,
     flipHorizontal: Boolean,
     flipVertical: Boolean,
@@ -181,7 +183,7 @@ class VideoEditorHelper(
       }
 
       mainHandler.post {
-        startTransform(inputFile, isDownloadedTemp = true, startMs, endMs, rotationDegrees, flipHorizontal, flipVertical, result)
+        startTransform(inputFile, isDownloadedTemp = true, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
       }
     }
   }
@@ -191,6 +193,7 @@ class VideoEditorHelper(
     isDownloadedTemp: Boolean,
     startMs: Long,
     endMs: Long,
+    totalDurationMs: Long,
     rotationDegrees: Int,
     flipHorizontal: Boolean,
     flipVertical: Boolean,
@@ -211,7 +214,8 @@ class VideoEditorHelper(
     val outputFile = File(outputDir, "edited_${System.currentTimeMillis()}.mp4")
 
     val mediaItemBuilder = MediaItem.Builder().setUri(Uri.fromFile(inputFile))
-    if (startMs > 0L || endMs > 0L) {
+    val hasTrim = startMs > 0L || (endMs > 0L && (totalDurationMs <= 0L || endMs < totalDurationMs))
+    if (hasTrim) {
       val clipBuilder = MediaItem.ClippingConfiguration.Builder()
         .setStartPositionMs(startMs.coerceAtLeast(0L))
       if (endMs > startMs) {
@@ -222,7 +226,8 @@ class VideoEditorHelper(
 
     val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
     val normalizedCw = ((rotationDegrees % 360) + 360) % 360
-    if (normalizedCw != 0 || flipHorizontal || flipVertical) {
+    val hasTransform = normalizedCw != 0 || flipHorizontal || flipVertical
+    if (hasTransform) {
       // Media3 ScaleAndRotateTransformation applies scale first, then CCW rotation
       val ccwDegrees = ((360 - normalizedCw) % 360).toFloat()
       val videoEffects = listOf<Effect>(
@@ -250,7 +255,11 @@ class VideoEditorHelper(
       pendingOutputFile = null
     }
 
-    val transformer = Transformer.Builder(activity.applicationContext)
+    val transformerBuilder = Transformer.Builder(activity.applicationContext)
+    if (hasTrim && !hasTransform) {
+      transformerBuilder.experimentalSetTrimOptimizationEnabled(true)
+    }
+    val transformer = transformerBuilder
       .addListener(
         object : Transformer.Listener {
           override fun onCompleted(composition: Composition, exportResult: ExportResult) {

@@ -422,6 +422,10 @@ class Drift extends $Drift {
           'CREATE INDEX IF NOT EXISTS idx_remote_asset_owner_favorite_uploaded '
           'ON remote_asset_entity (owner_id, is_favorite, deleted_at, uploaded_at DESC)',
         );
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS idx_remote_asset_owner_type_uploaded '
+          'ON remote_asset_entity (owner_id, type, deleted_at, visibility, uploaded_at DESC)',
+        );
       } catch (_) {}
     },
   );

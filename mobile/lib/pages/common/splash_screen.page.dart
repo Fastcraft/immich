@@ -388,10 +388,6 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
               },
               onError: (exception) {
                 log.severe('Failed to update auth info', exception);
-                if (!mounted) {
-                  return;
-                }
-
                 unawaited(authNotifier.logout());
                 unawaited(appRouter.replaceAll([const LoginRoute()]));
               },

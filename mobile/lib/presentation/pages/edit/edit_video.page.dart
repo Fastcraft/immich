@@ -29,11 +29,13 @@ class EditVideoPage extends ConsumerStatefulWidget {
   ConsumerState<EditVideoPage> createState() => _EditVideoPageState();
 }
 
-class _EditVideoPageState extends ConsumerState<EditVideoPage> {
+class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindingObserver {
   static const int _minTrimMs = 500;
 
   Map<String, dynamic>? _creationParams;
   MethodChannel? _previewChannel;
+  Timer? _seekThrottleTimer;
+  int? _pendingSeekMs;
   bool _isSourceResolving = true;
   bool _isReady = false;
   bool _isPlaying = false;
@@ -60,6 +62,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final initialDuration = widget.asset.durationMs ?? 0;
     if (initialDuration > 0) {
       _durationMs = initialDuration;
@@ -70,9 +73,33 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _seekThrottleTimer?.cancel();
+    _seekThrottleTimer = null;
     _previewChannel?.setMethodCallHandler(null);
     _previewChannel = null;
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      unawaited(_pausePreview());
+    }
+  }
+
+  void _schedulePreviewSeek(int positionMs) {
+    _pendingSeekMs = positionMs;
+    if (_seekThrottleTimer?.isActive ?? false) {
+      return;
+    }
+    _seekThrottleTimer = Timer(const Duration(milliseconds: 80), () {
+      final target = _pendingSeekMs;
+      _pendingSeekMs = null;
+      if (target != null && mounted) {
+        unawaited(_seekPreview(target));
+      }
+    });
   }
 
   Future<void> _resolveCreationParams() async {
@@ -340,6 +367,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
       asset: widget.asset,
       startMs: _startMs,
       endMs: _endMs,
+      totalDurationMs: _durationMs,
       rotationDegrees: _rotationDegrees,
       flipHorizontal: _flipHorizontal,
       flipVertical: _flipVertical,
@@ -631,7 +659,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
                                                 unawaited(_pausePreview());
                                               }
                                               unawaited(_syncTrimRange());
-                                              unawaited(_seekPreview(movedStart ? newStart : newEnd));
+                                              _schedulePreviewSeek(movedStart ? newStart : newEnd);
                                             }
                                           : null,
                                     ),
