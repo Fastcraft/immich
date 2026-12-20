@@ -38,8 +38,11 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
   private val captureExecutor = Executors.newSingleThreadExecutor()
+  private var videoEditorHelper: VideoEditorHelper? = null
 
   override fun onDestroy() {
+    videoEditorHelper?.dispose()
+    videoEditorHelper = null
     captureExecutor.shutdown()
     super.onDestroy()
   }
@@ -158,6 +161,20 @@ class MainActivity : FlutterFragmentActivity() {
           else -> result.notImplemented()
         }
       }
+
+    val videoEditorChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.alextran.immich/video_editor")
+    val editorHelper = VideoEditorHelper(this, videoEditorChannel)
+    videoEditorHelper = editorHelper
+    videoEditorChannel.setMethodCallHandler { call, result ->
+      when (call.method) {
+        "exportVideo" -> editorHelper.exportVideo(call, result)
+        "cancelEdit" -> {
+          editorHelper.cancel()
+          result.success(null)
+        }
+        else -> result.notImplemented()
+      }
+    }
   }
 
   private fun extractFrame(src: String, isNet: Boolean, hdrs: Map<String, String>, timeUs: Long): Bitmap? {

@@ -10,6 +10,7 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/extensions/duration_extensions.dart';
 import 'package:immich_mobile/models/cast/cast_manager_state.dart';
+import 'package:immich_mobile/presentation/pages/edit/edit_video.page.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/cast.provider.dart';
@@ -126,6 +127,32 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
     }
   }
 
+  Future<void> _openVideoEditor() async {
+    final asset = widget.asset;
+    if (_isCapturing || asset == null) {
+      return;
+    }
+
+    _hideTimer.reset();
+    await ref.read(_provider.notifier).pause();
+    if (!mounted) {
+      return;
+    }
+
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => EditVideoPage(asset: asset)),
+    );
+
+    if (saved == true && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('編集した動画を Immich に保存しました'),
+          duration: Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isCasting = ref.watch(castProvider.select((c) => c.isCasting));
@@ -161,15 +188,15 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
     final sliderValue = position.inMicroseconds.toDouble().clamp(0.0, maxDuration);
 
     return Padding(
-      padding: const EdgeInsets.only(left: 16, right: 16, bottom: 12),
+      padding: const EdgeInsets.only(left: 12, right: 12, bottom: 12),
       child: Column(
         spacing: 4,
         children: [
           Row(
             children: [
               IconButton(
-                iconSize: 32,
-                padding: const EdgeInsets.all(10),
+                iconSize: 30,
+                padding: const EdgeInsets.all(6),
                 constraints: const BoxConstraints(),
                 icon: isFinished
                     ? const Icon(Icons.replay, color: Colors.white, shadows: VideoControls._controlShadows)
@@ -183,7 +210,7 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
               if (!isCasting) ...[
                 IconButton(
                   iconSize: 22,
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(5),
                   constraints: const BoxConstraints(),
                   icon: Icon(
                     isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
@@ -291,21 +318,42 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                           ),
                     onPressed: _isCapturing ? null : _captureFrame,
                   ),
+                  const SizedBox(width: 2),
+                  IconButton(
+                    iconSize: 22,
+                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(),
+                    tooltip: '動画を編集（カット・回転）',
+                    icon: const Icon(
+                      Icons.content_cut_rounded,
+                      color: Colors.white,
+                      shadows: VideoControls._controlShadows,
+                    ),
+                    onPressed: _isCapturing ? null : _openVideoEditor,
+                  ),
                 ],
               ],
-              const Spacer(),
-              IgnorePointer(
-                child: Text(
-                  "${position.format()} / ${duration.format()}",
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w500,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                    shadows: VideoControls._controlShadows,
+              const SizedBox(width: 6),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: IgnorePointer(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        "${position.format()} / ${duration.format()}",
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          shadows: VideoControls._controlShadows,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
             ],
           ),
           Slider(
