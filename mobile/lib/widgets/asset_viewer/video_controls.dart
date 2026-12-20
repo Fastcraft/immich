@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:async/async.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/colors.dart';
+import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/extensions/duration_extensions.dart';
 import 'package:immich_mobile/models/cast/cast_manager_state.dart';
@@ -12,14 +14,16 @@ import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart'
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/cast.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
+import 'package:immich_mobile/services/video_frame_capture.service.dart';
 import 'package:immich_mobile/widgets/asset_viewer/animated_play_pause.dart';
 
 class VideoControls extends ConsumerStatefulWidget {
   final String videoPlayerName;
+  final BaseAsset? asset;
 
   static const List<Shadow> _controlShadows = [Shadow(color: Colors.black87, blurRadius: 6, offset: Offset(0, 1))];
 
-  const VideoControls({super.key, required this.videoPlayerName});
+  const VideoControls({super.key, required this.videoPlayerName, this.asset});
 
   @override
   ConsumerState<VideoControls> createState() => _VideoControlsState();
@@ -27,6 +31,7 @@ class VideoControls extends ConsumerStatefulWidget {
 
 class _VideoControlsState extends ConsumerState<VideoControls> {
   late final RestartableTimer _hideTimer;
+  bool _isCapturing = false;
 
   AutoDisposeStateNotifierProvider<VideoPlayerNotifier, VideoPlayerState> get _provider =>
       videoPlayerProvider(widget.videoPlayerName);
@@ -78,6 +83,47 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
     }
 
     ref.read(_provider.notifier).seekTo(seekTo);
+  }
+
+  Future<void> _captureFrame() async {
+    final asset = widget.asset;
+    if (_isCapturing || asset == null) {
+      return;
+    }
+
+    _hideTimer.reset();
+    setState(() => _isCapturing = true);
+
+    final VideoFrameCaptureResult result;
+    try {
+      final position = ref.read(_provider.notifier).effectivePosition;
+      result = await ref.read(videoFrameCaptureServiceProvider).captureAndUpload(
+        asset: asset,
+        position: position,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isCapturing = false);
+      }
+    }
+
+    if (!mounted) {
+      return;
+    }
+
+    _hideTimer.reset();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger != null) {
+      final message = result.success
+          ? 'フレームを保存しました (${result.width}x${result.height})${result.usedFallback ? ' ※再生用画質' : ''}'
+          : 'フレームの保存に失敗しました: ${result.errorMessage ?? ''}';
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
   }
 
   @override
@@ -225,6 +271,27 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                     ),
                   ),
                 ),
+                if (Platform.isAndroid && widget.asset != null) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    iconSize: 22,
+                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(),
+                    tooltip: 'フレームを画像として保存',
+                    icon: _isCapturing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(
+                            Icons.photo_camera_outlined,
+                            color: Colors.white,
+                            shadows: VideoControls._controlShadows,
+                          ),
+                    onPressed: _isCapturing ? null : _captureFrame,
+                  ),
+                ],
               ],
               const Spacer(),
               IgnorePointer(

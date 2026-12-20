@@ -2,11 +2,16 @@ package app.alextran.immich
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.ext.SdkExtensions
 import android.provider.Settings
 import android.view.WindowManager
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import app.alextran.immich.background.BackgroundEngineLock
 import app.alextran.immich.background.BackgroundWorkerApiImpl
 import app.alextran.immich.background.BackgroundWorkerFgHostApi
@@ -32,6 +37,13 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
+  private val captureExecutor = Executors.newSingleThreadExecutor()
+
+  override fun onDestroy() {
+    captureExecutor.shutdown()
+    super.onDestroy()
+  }
+
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     registerPlugins(this, flutterEngine)
@@ -82,9 +94,90 @@ class MainActivity : FlutterFragmentActivity() {
             val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             result.success((curVol.toDouble() / maxVol.toDouble()).coerceIn(0.0, 1.0))
           }
+          "captureVideoFrame" -> {
+            val source = call.argument<String>("source")
+            val isNetwork = call.argument<Boolean>("isNetwork") ?: false
+            val headers = (call.argument<Map<*, *>>("headers"))
+              ?.entries
+              ?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }
+              ?.toMap()
+              ?: emptyMap()
+            val positionMs = (call.argument<Number>("positionMs"))?.toLong() ?: 0L
+            val quality = (call.argument<Number>("quality"))?.toInt()?.coerceIn(1, 100) ?: 98
+            val fallbackUrl = call.argument<String>("fallbackUrl")
+
+            if (source.isNullOrEmpty()) {
+              result.error("INVALID_ARGS", "Missing video source", null)
+            } else {
+              captureExecutor.execute {
+                try {
+                  val timeUs = (positionMs.coerceAtLeast(0L)) * 1000L
+                  var bitmap = extractFrame(source, isNetwork, headers, timeUs)
+                  var usedFallback = false
+                  if (bitmap == null && !fallbackUrl.isNullOrEmpty()) {
+                    bitmap = extractFrame(fallbackUrl, true, headers, timeUs)
+                    usedFallback = true
+                  }
+
+                  val captured = bitmap
+                  if (captured == null) {
+                    runOnUiThread { result.error("CAPTURE_FAILED", "Failed to extract video frame", null) }
+                    return@execute
+                  }
+
+                  var width = 0
+                  var height = 0
+                  val outDir = File(cacheDir, "frame_captures").apply { mkdirs() }
+                  val outFile = File(outDir, "frame_${System.currentTimeMillis()}.jpg")
+                  try {
+                    width = captured.width
+                    height = captured.height
+                    FileOutputStream(outFile).use { fos ->
+                      captured.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+                    }
+                  } finally {
+                    captured.recycle()
+                  }
+
+                  runOnUiThread {
+                    result.success(
+                      mapOf(
+                        "path" to outFile.absolutePath,
+                        "width" to width,
+                        "height" to height,
+                        "usedFallback" to usedFallback,
+                      ),
+                    )
+                  }
+                } catch (e: Exception) {
+                  runOnUiThread { result.error("CAPTURE_ERROR", e.message ?: "Unknown error", null) }
+                }
+              }
+            }
+          }
           else -> result.notImplemented()
         }
       }
+  }
+
+  private fun extractFrame(src: String, isNet: Boolean, hdrs: Map<String, String>, timeUs: Long): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+      if (isNet) {
+        retriever.setDataSource(src, hdrs)
+      } else {
+        retriever.setDataSource(src)
+      }
+      retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+        ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        ?: retriever.getFrameAtTime(timeUs)
+    } catch (_: Exception) {
+      null
+    } finally {
+      try {
+        retriever.release()
+      } catch (_: Exception) {}
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
