@@ -2,8 +2,11 @@ package app.alextran.immich
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
 import android.os.ext.SdkExtensions
+import android.provider.Settings
+import android.view.WindowManager
 import app.alextran.immich.background.BackgroundEngineLock
 import app.alextran.immich.background.BackgroundWorkerApiImpl
 import app.alextran.immich.background.BackgroundWorkerFgHostApi
@@ -26,11 +29,62 @@ import app.alextran.immich.sync.NativeSyncApiImpl30
 import app.alextran.immich.viewintent.ViewIntentPlugin
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     registerPlugins(this, flutterEngine)
+
+    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.alextran.immich/viewer_controls")
+      .setMethodCallHandler { call, result ->
+        when (call.method) {
+          "getBrightness" -> {
+            val lp = window.attributes
+            val current = if (lp.screenBrightness >= 0f) {
+              lp.screenBrightness.toDouble()
+            } else {
+              try {
+                Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255.0
+              } catch (_: Exception) {
+                0.5
+              }
+            }
+            result.success(current.coerceIn(0.01, 1.0))
+          }
+          "setBrightness" -> {
+            val raw = (call.argument<Number>("value"))?.toFloat()
+            if (raw != null) {
+              val lp = window.attributes
+              lp.screenBrightness = if (raw < 0f) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+              } else {
+                raw.coerceIn(0.01f, 1.0f)
+              }
+              window.attributes = lp
+            }
+            result.success(null)
+          }
+          "getVolume" -> {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            result.success((curVol.toDouble() / maxVol.toDouble()).coerceIn(0.0, 1.0))
+          }
+          "setVolume" -> {
+            val raw = (call.argument<Number>("value"))?.toDouble()
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            if (raw != null) {
+              val target = (raw.coerceIn(0.0, 1.0) * maxVol).toInt().coerceIn(0, maxVol)
+              am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            }
+            val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            result.success((curVol.toDouble() / maxVol.toDouble()).coerceIn(0.0, 1.0))
+          }
+          else -> result.notImplemented()
+        }
+      }
   }
 
   override fun onNewIntent(intent: Intent) {

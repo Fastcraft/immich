@@ -50,6 +50,8 @@ enum SettingsKey<T> {
   timelineGroupAssetsBy<GroupAssetsBy>(codec: EnumCodec(GroupAssetsBy.values)),
   timelineStorageIndicator<bool>(),
   timelineFavoriteSortBy<SortAssetsBy>(codec: EnumCodec(SortAssetsBy.values)),
+  timelineVideoSortBy<SortAssetsBy>(codec: EnumCodec(SortAssetsBy.values)),
+  timelineNotInAlbumSortBy<SortAssetsBy>(codec: EnumCodec(SortAssetsBy.values)),
 
   // Log
   logLevel<LogLevel>(codec: EnumCodec(LogLevel.values)),

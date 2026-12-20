@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
+import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/widgets/common/mesmerizing_sliver_app_bar.dart';
@@ -20,7 +24,6 @@ class NotInAlbumPage extends ConsumerStatefulWidget {
 
 class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
   AssetType? _typeFilter;
-  SortAssetsBy _sortBy = SortAssetsBy.uploaded;
 
   String get _currentFilterValue => switch (_typeFilter) {
     AssetType.video => 'video',
@@ -30,6 +33,8 @@ class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
 
   @override
   Widget build(BuildContext context) {
+    final sortBy = ref.watch(appConfigProvider.select((c) => c.timeline.notInAlbumSortBy));
+
     final title = switch (_typeFilter) {
       AssetType.video => '${context.t.not_in_any_album} (${context.t.videos})',
       AssetType.image => '${context.t.not_in_any_album} (${context.t.photos})',
@@ -43,7 +48,7 @@ class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
     };
 
     return ProviderScope(
-      key: ValueKey('not_in_album_timeline_${_currentFilterValue}_${_sortBy.name}'),
+      key: ValueKey('not_in_album_timeline_${_currentFilterValue}_${sortBy.name}'),
       overrides: [
         timelineServiceProvider.overrideWith((ref) {
           final user = ref.watch(currentUserProvider);
@@ -53,7 +58,7 @@ class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
 
           final timelineService = ref
               .watch(timelineFactoryProvider)
-              .notInAlbum(user.id, typeFilter: _typeFilter, sortBy: _sortBy);
+              .notInAlbum(user.id, typeFilter: _typeFilter, sortBy: sortBy);
           ref.onDispose(timelineService.dispose);
           return timelineService;
         }),
@@ -152,15 +157,15 @@ class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
             ),
             PopupMenuButton<SortAssetsBy>(
               icon: Icon(
-                _sortBy == SortAssetsBy.uploaded ? Icons.history_rounded : Icons.swap_vert_rounded,
+                sortBy == SortAssetsBy.uploaded ? Icons.history_rounded : Icons.swap_vert_rounded,
                 color: actionIconColor,
                 shadows: actionIconShadows,
               ),
               tooltip: context.t.sort_recent,
-              initialValue: _sortBy,
+              initialValue: sortBy,
               onSelected: (SortAssetsBy value) {
-                if (_sortBy != value) {
-                  setState(() => _sortBy = value);
+                if (sortBy != value) {
+                  unawaited(ref.read(settingsProvider).write(SettingsKey.timelineNotInAlbumSortBy, value));
                 }
               },
               itemBuilder: (context) => [
@@ -171,17 +176,17 @@ class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
                       Icon(
                         Icons.history_rounded,
                         size: 20,
-                        color: _sortBy == SortAssetsBy.uploaded ? context.primaryColor : null,
+                        color: sortBy == SortAssetsBy.uploaded ? context.primaryColor : null,
                       ),
                       const SizedBox(width: 12),
                       Text(
                         context.t.recently_added,
                         style: TextStyle(
-                          fontWeight: _sortBy == SortAssetsBy.uploaded ? FontWeight.bold : FontWeight.normal,
-                          color: _sortBy == SortAssetsBy.uploaded ? context.primaryColor : null,
+                          fontWeight: sortBy == SortAssetsBy.uploaded ? FontWeight.bold : FontWeight.normal,
+                          color: sortBy == SortAssetsBy.uploaded ? context.primaryColor : null,
                         ),
                       ),
-                      if (_sortBy == SortAssetsBy.uploaded) ...[
+                      if (sortBy == SortAssetsBy.uploaded) ...[
                         const Spacer(),
                         Icon(Icons.check, size: 20, color: context.primaryColor),
                       ],
@@ -195,17 +200,17 @@ class _NotInAlbumPageState extends ConsumerState<NotInAlbumPage> {
                       Icon(
                         Icons.calendar_today_outlined,
                         size: 20,
-                        color: _sortBy == SortAssetsBy.taken ? context.primaryColor : null,
+                        color: sortBy == SortAssetsBy.taken ? context.primaryColor : null,
                       ),
                       const SizedBox(width: 12),
                       Text(
                         context.t.sort_created,
                         style: TextStyle(
-                          fontWeight: _sortBy == SortAssetsBy.taken ? FontWeight.bold : FontWeight.normal,
-                          color: _sortBy == SortAssetsBy.taken ? context.primaryColor : null,
+                          fontWeight: sortBy == SortAssetsBy.taken ? FontWeight.bold : FontWeight.normal,
+                          color: sortBy == SortAssetsBy.taken ? context.primaryColor : null,
                         ),
                       ),
-                      if (_sortBy == SortAssetsBy.taken) ...[
+                      if (sortBy == SortAssetsBy.taken) ...[
                         const Spacer(),
                         Icon(Icons.check, size: 20, color: context.primaryColor),
                       ],

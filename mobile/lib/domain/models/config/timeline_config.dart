@@ -11,5 +11,7 @@ abstract class TimelineConfig with _$TimelineConfig {
     @Default(GroupAssetsBy.day) GroupAssetsBy groupAssetsBy,
     @Default(true) bool storageIndicator,
     @Default(SortAssetsBy.taken) SortAssetsBy favoriteSortBy,
+    @Default(SortAssetsBy.taken) SortAssetsBy videoSortBy,
+    @Default(SortAssetsBy.uploaded) SortAssetsBy notInAlbumSortBy,
   }) = _TimelineConfig;
 }

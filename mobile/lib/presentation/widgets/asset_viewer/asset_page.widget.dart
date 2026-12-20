@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
@@ -30,7 +31,7 @@ import 'package:immich_mobile/providers/view_intent/view_intent_file_path.provid
 import 'package:immich_mobile/widgets/common/immich_loading_indicator.dart';
 import 'package:immich_mobile/widgets/photo_view/photo_view.dart';
 
-enum _DragIntent { none, scroll, dismiss }
+enum _DragIntent { none, scroll, dismiss, brightness, volume }
 
 class AssetPage extends ConsumerStatefulWidget {
   final int index;
@@ -70,9 +71,16 @@ class _AssetPageState extends ConsumerState<AssetPage> {
   bool _isLoadingAsset = false;
   Offset? _lastDoubleTapDownPosition;
 
+  static const _viewerControlsChannel = MethodChannel('app.alextran.immich/viewer_controls');
+
   DragStartDetails? _dragStart;
   _DragIntent _dragIntent = _DragIntent.none;
   Drag? _drag;
+
+  _DragIntent? _hudType;
+  double _hudValue = 0.5;
+  bool _didAdjustBrightness = false;
+  Timer? _hudHideTimer;
 
   BaseAsset? _asset;
 
@@ -128,6 +136,10 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
   @override
   void dispose() {
+    _hudHideTimer?.cancel();
+    if (_didAdjustBrightness && Platform.isAndroid) {
+      unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': -1.0}).catchError((_) {}));
+    }
     _feedbackController.onActiveChanged = null;
     final ffAssetId = _fastForwardingAssetId ?? _asset?.id;
     if (_isFastForwarding && ffAssetId != null) {
@@ -194,7 +206,35 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     if (_showingDetails) {
       _dragIntent = _DragIntent.scroll;
       _startProxyDrag();
+      return;
     }
+
+    if (!_isZoomed && (_asset?.isVideo ?? false) && Platform.isAndroid) {
+      final dx = details.globalPosition.dx;
+      final width = context.width;
+      if (dx < width * 0.25) {
+        _dragIntent = _DragIntent.brightness;
+        _hudHideTimer?.cancel();
+        unawaited(_initGestureControl(_DragIntent.brightness));
+      } else if (dx > width * 0.75) {
+        _dragIntent = _DragIntent.volume;
+        _hudHideTimer?.cancel();
+        unawaited(_initGestureControl(_DragIntent.volume));
+      }
+    }
+  }
+
+  Future<void> _initGestureControl(_DragIntent intent) async {
+    try {
+      final method = intent == _DragIntent.brightness ? 'getBrightness' : 'getVolume';
+      final result = await _viewerControlsChannel.invokeMethod<num>(method);
+      if (mounted && _dragIntent == intent && result != null) {
+        setState(() {
+          _hudType = intent;
+          _hudValue = result.toDouble().clamp(intent == _DragIntent.brightness ? 0.01 : 0.0, 1.0);
+        });
+      }
+    } catch (_) {}
   }
 
   void _startProxyDrag() {
@@ -230,6 +270,22 @@ class _AssetPageState extends ConsumerState<AssetPage> {
         _syncShowingDetails();
       case _DragIntent.dismiss:
         _handleDragDown(context, details.localPosition - _dragStart!.localPosition);
+      case _DragIntent.brightness:
+      case _DragIntent.volume:
+        final delta = -details.delta.dy / (context.height * 0.45);
+        final minVal = _dragIntent == _DragIntent.brightness ? 0.01 : 0.0;
+        final nextValue = (_hudValue + delta).clamp(minVal, 1.0);
+        final activeIntent = _dragIntent;
+        setState(() {
+          _hudType = activeIntent;
+          _hudValue = nextValue;
+        });
+        if (activeIntent == _DragIntent.brightness) {
+          _didAdjustBrightness = true;
+          unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': nextValue}).catchError((_) {}));
+        } else {
+          unawaited(_viewerControlsChannel.invokeMethod('setVolume', {'value': nextValue}).catchError((_) {}));
+        }
     }
   }
 
@@ -274,6 +330,14 @@ class _AssetPageState extends ConsumerState<AssetPage> {
                 setState(() => _isDismissAnimating = false);
               }),
         );
+      case _DragIntent.brightness:
+      case _DragIntent.volume:
+        _hudHideTimer?.cancel();
+        _hudHideTimer = Timer(const Duration(milliseconds: 700), () {
+          if (mounted) {
+            setState(() => _hudType = null);
+          }
+        });
     }
   }
 
@@ -693,6 +757,53 @@ class _AssetPageState extends ConsumerState<AssetPage> {
                           child: VideoPlaybackFeedback(
                             isFastForwarding: _isFastForwarding,
                             controller: _feedbackController,
+                          ),
+                        ),
+                      if (_hudType != null)
+                        IgnorePointer(
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.7),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _hudType == _DragIntent.brightness
+                                        ? Icons.brightness_6_rounded
+                                        : (_hudValue <= 0.001 ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+                                    color: Colors.white,
+                                    size: 28,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SizedBox(
+                                    width: 120,
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: LinearProgressIndicator(
+                                        value: _hudValue,
+                                        minHeight: 6,
+                                        backgroundColor: Colors.white24,
+                                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    '${(_hudValue * 100).round()}%',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                     ],
