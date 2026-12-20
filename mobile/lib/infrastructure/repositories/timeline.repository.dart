@@ -104,6 +104,64 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
     origin: TimelineOrigin.localAlbum,
   );
 
+  TimelineQuery localAll(GroupAssetsBy groupBy) => (
+    bucketSource: () => _watchLocalAllBucket(groupBy: groupBy),
+    assetSource: (offset, count) => _getLocalAllBucketAssets(offset: offset, count: count),
+    origin: TimelineOrigin.localAlbum,
+  );
+
+  Stream<List<Bucket>> _watchLocalAllBucket({GroupAssetsBy groupBy = GroupAssetsBy.day}) {
+    if (groupBy == GroupAssetsBy.none) {
+      return _db.localAssetEntity
+          .count()
+          .map(_generateBuckets)
+          .watchSingle();
+    }
+
+    final assetCountExp = _db.localAssetEntity.id.count();
+    final dateExp = _db.localAssetEntity.createdAt.dateFmt(groupBy, toLocal: true);
+
+    final query =
+        _db.localAssetEntity.selectOnly()
+          ..addColumns([assetCountExp, dateExp])
+          ..groupBy([dateExp])
+          ..orderBy([OrderingTerm.desc(dateExp)]);
+
+    return query.map((row) {
+      final date = row.read(dateExp);
+      if (date == null) return null;
+      final timeline = date.truncateDate(groupBy);
+      final assetCount = row.read(assetCountExp) ?? 0;
+      return TimeBucket(date: timeline, assetCount: assetCount);
+    }).watch().map((buckets) => buckets.whereType<Bucket>().toList());
+  }
+
+  Future<List<BaseAsset>> _getLocalAllBucketAssets({required int offset, required int count}) {
+    final remoteId = subqueryExpression<String>(
+      _db.remoteAssetEntity.selectOnly()
+        ..addColumns([_db.remoteAssetEntity.id])
+        ..where(
+          _db.remoteAssetEntity.checksum.equalsExp(_db.localAssetEntity.checksum) &
+              _db.remoteAssetEntity.deletedAt.isNull() &
+              _db.remoteAssetEntity.ownerId.isInQuery(
+                _db.selectOnly(_db.authUserEntity)
+                  ..addColumns([_db.authUserEntity.id])
+                  ..limit(1),
+              ),
+        )
+        ..limit(1),
+    );
+
+    final query = _db.localAssetEntity.select().addColumns([remoteId]).join(const [])
+      ..orderBy([OrderingTerm.desc(_db.localAssetEntity.createdAt)])
+      ..limit(count, offset: offset);
+
+    return query
+        .map((row) => row.readTable(_db.localAssetEntity).toDto(remoteId: row.read(remoteId)))
+        .get();
+  }
+
+
   Stream<List<Bucket>> _watchLocalAlbumBucket(String albumId, {GroupAssetsBy groupBy = GroupAssetsBy.day}) {
     if (groupBy == GroupAssetsBy.none) {
       return _db.localAlbumAssetEntity
@@ -136,31 +194,35 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
   }
 
   Future<List<BaseAsset>> _getLocalAlbumBucketAssets(String albumId, {required int offset, required int count}) {
+    final remoteId = subqueryExpression<String>(
+      _db.remoteAssetEntity.selectOnly()
+        ..addColumns([_db.remoteAssetEntity.id])
+        ..where(
+          _db.remoteAssetEntity.checksum.equalsExp(_db.localAssetEntity.checksum) &
+              _db.remoteAssetEntity.deletedAt.isNull() &
+              _db.remoteAssetEntity.ownerId.isInQuery(
+                _db.selectOnly(_db.authUserEntity)
+                  ..addColumns([_db.authUserEntity.id])
+                  ..limit(1),
+              ),
+        )
+        ..limit(1),
+    );
+
     final query =
-        _db.localAssetEntity.select().join([
+        _db.localAssetEntity.select().addColumns([remoteId]).join([
             innerJoin(
               _db.localAlbumAssetEntity,
               _db.localAlbumAssetEntity.assetId.equalsExp(_db.localAssetEntity.id),
               useColumns: false,
             ),
-            leftOuterJoin(
-              _db.remoteAssetEntity,
-              _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum) &
-                  _db.remoteAssetEntity.ownerId.isInQuery(
-                    _db.selectOnly(_db.authUserEntity)
-                      ..addColumns([_db.authUserEntity.id])
-                      ..limit(1),
-                  ),
-              useColumns: false,
-            ),
           ])
-          ..addColumns([_db.remoteAssetEntity.id])
           ..where(_db.localAlbumAssetEntity.albumId.equals(albumId))
           ..orderBy([OrderingTerm.desc(_db.localAssetEntity.createdAt)])
           ..limit(count, offset: offset);
 
     return query
-        .map((row) => row.readTable(_db.localAssetEntity).toDto(remoteId: row.read(_db.remoteAssetEntity.id)))
+        .map((row) => row.readTable(_db.localAssetEntity).toDto(remoteId: row.read(remoteId)))
         .get();
   }
 
@@ -307,18 +369,28 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
     origin: TimelineOrigin.remoteAssets,
   );
 
-  TimelineQuery recentlyAdded(String userId, GroupAssetsBy groupBy) => _remoteQueryBuilder(
-    filter: (row) =>
-        row.uploadedAt.isNotNull() &
-        row.deletedAt.isNull() &
-        row.ownerId.equals(userId) &
-        (row.visibility.equalsValue(AssetVisibility.timeline) | row.visibility.equalsValue(AssetVisibility.archive)),
+  TimelineQuery recentlyAdded(String userId, GroupAssetsBy groupBy, {AssetType? typeFilter}) => _remoteQueryBuilder(
+    filter: (row) {
+      var expr =
+          row.deletedAt.isNull() &
+          row.ownerId.equals(userId) &
+          (row.visibility.equalsValue(AssetVisibility.timeline) | row.visibility.equalsValue(AssetVisibility.archive));
+      if (typeFilter != null) {
+        expr = expr & row.type.equalsValue(typeFilter);
+      }
+      return expr;
+    },
     origin: TimelineOrigin.recentlyAdded,
     groupBy: groupBy,
+    joinLocal: true,
     sortBy: SortAssetsBy.uploaded,
   );
 
-  TimelineQuery favorite(String userId, GroupAssetsBy groupBy) => _remoteQueryBuilder(
+  TimelineQuery favorite(
+    String userId,
+    GroupAssetsBy groupBy, {
+    SortAssetsBy sortBy = SortAssetsBy.taken,
+  }) => _remoteQueryBuilder(
     filter: (row) =>
         row.deletedAt.isNull() &
         row.isFavorite.equals(true) &
@@ -326,6 +398,8 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
         (row.visibility.equalsValue(AssetVisibility.timeline) | row.visibility.equalsValue(AssetVisibility.archive)),
     groupBy: groupBy,
     origin: TimelineOrigin.favorite,
+    joinLocal: true,
+    sortBy: sortBy,
   );
 
   TimelineQuery trash(String userId, GroupAssetsBy groupBy) => _remoteQueryBuilder(
@@ -350,14 +424,41 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
     groupBy: groupBy,
   );
 
-  TimelineQuery video(String userId, GroupAssetsBy groupBy) => _remoteQueryBuilder(
-    filter: (row) =>
-        row.deletedAt.isNull() &
-        row.type.equalsValue(AssetType.video) &
-        row.visibility.equalsValue(AssetVisibility.timeline) &
-        row.ownerId.equals(userId),
-    origin: TimelineOrigin.video,
+  TimelineQuery video(String userId, GroupAssetsBy groupBy, {SortAssetsBy sortBy = SortAssetsBy.taken}) =>
+      _remoteQueryBuilder(
+        filter: (row) =>
+            row.deletedAt.isNull() &
+            row.type.equalsValue(AssetType.video) &
+            row.visibility.equalsValue(AssetVisibility.timeline) &
+            row.ownerId.equals(userId),
+        origin: TimelineOrigin.video,
+        groupBy: groupBy,
+        joinLocal: true,
+        sortBy: sortBy,
+      );
+
+  TimelineQuery notInAlbum(
+    String userId,
+    GroupAssetsBy groupBy, {
+    AssetType? typeFilter,
+    SortAssetsBy sortBy = SortAssetsBy.uploaded,
+  }) => _remoteQueryBuilder(
+    filter: (row) {
+      final albumAssetIds = _db.remoteAlbumAssetEntity.selectOnly()..addColumns([_db.remoteAlbumAssetEntity.assetId]);
+      var expr =
+          row.deletedAt.isNull() &
+          row.ownerId.equals(userId) &
+          row.visibility.equalsValue(AssetVisibility.timeline) &
+          row.id.isNotInQuery(albumAssetIds);
+      if (typeFilter != null) {
+        expr = expr & row.type.equalsValue(typeFilter);
+      }
+      return expr;
+    },
+    origin: TimelineOrigin.notInAlbum,
     groupBy: groupBy,
+    joinLocal: true,
+    sortBy: sortBy,
   );
 
   TimelineQuery place(String place, GroupAssetsBy groupBy) => (
@@ -635,8 +736,14 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
   }) {
     return (
       bucketSource: () => _watchRemoteBucket(filter: filter, groupBy: groupBy, sortBy: sortBy),
-      assetSource: (offset, count) =>
-          _getRemoteAssets(filter: filter, offset: offset, count: count, joinLocal: joinLocal, sortBy: sortBy),
+      assetSource: (offset, count) => _getRemoteAssets(
+        filter: filter,
+        offset: offset,
+        count: count,
+        groupBy: groupBy,
+        joinLocal: joinLocal,
+        sortBy: sortBy,
+      ),
       origin: origin,
     );
   }
@@ -672,34 +779,41 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
     required Expression<bool> Function($RemoteAssetEntityTable row) filter,
     required int offset,
     required int count,
+    GroupAssetsBy groupBy = GroupAssetsBy.day,
     bool joinLocal = false,
     SortAssetsBy sortBy = SortAssetsBy.taken,
   }) {
+    final orderTerms = <OrderingTerm>[
+      if (groupBy != GroupAssetsBy.none)
+        OrderingTerm.desc(_db.remoteAssetEntity.effectiveCreatedAt(groupBy, sortBy: sortBy)),
+      OrderingTerm.desc(
+        sortBy == SortAssetsBy.uploaded
+            ? coalesce([_db.remoteAssetEntity.uploadedAt, _db.remoteAssetEntity.createdAt])
+            : coalesce([_db.remoteAssetEntity.localDateTime, _db.remoteAssetEntity.createdAt]),
+      ),
+      OrderingTerm.desc(_db.remoteAssetEntity.id),
+    ];
+
     if (joinLocal) {
-      final query =
-          _db.remoteAssetEntity.select().join([
-              leftOuterJoin(
-                _db.localAssetEntity,
-                _db.remoteAssetEntity.checksum.equalsExp(_db.localAssetEntity.checksum),
-                useColumns: false,
-              ),
-            ])
-            ..addColumns([_db.localAssetEntity.id])
-            ..where(filter(_db.remoteAssetEntity))
-            ..orderBy([
-              OrderingTerm.desc(
-                sortBy == SortAssetsBy.uploaded ? _db.remoteAssetEntity.uploadedAt : _db.remoteAssetEntity.createdAt,
-              ),
-            ])
-            ..limit(count, offset: offset);
+      final localId = subqueryExpression<String>(
+        _db.localAssetEntity.selectOnly()
+          ..addColumns([_db.localAssetEntity.id])
+          ..where(_db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum))
+          ..limit(1),
+      );
+
+      final query = _db.remoteAssetEntity.select().addColumns([localId]).join(const [])
+        ..where(filter(_db.remoteAssetEntity))
+        ..orderBy(orderTerms)
+        ..limit(count, offset: offset);
 
       return query
-          .map((row) => row.readTable(_db.remoteAssetEntity).toDto(localId: row.read(_db.localAssetEntity.id)))
+          .map((row) => row.readTable(_db.remoteAssetEntity).toDto(localId: row.read(localId)))
           .get();
     } else {
       final query = _db.remoteAssetEntity.select()
         ..where(filter)
-        ..orderBy([(row) => OrderingTerm.desc(sortBy == SortAssetsBy.uploaded ? row.uploadedAt : row.createdAt)])
+        ..orderBy([(_) => orderTerms.first, ...orderTerms.skip(1).map((term) => (_) => term)])
         ..limit(count, offset: offset);
 
       return query.map((row) => row.toDto()).get();
@@ -734,20 +848,35 @@ extension on Expression<DateTime> {
 extension on $RemoteAssetEntityTable {
   Expression<String> effectiveCreatedAt(GroupAssetsBy groupBy, {SortAssetsBy sortBy = SortAssetsBy.taken}) {
     if (sortBy == SortAssetsBy.uploaded) {
-      return uploadedAt.dateFmt(groupBy, toLocal: true);
+      return coalesce([uploadedAt.dateFmt(groupBy, toLocal: true), createdAt.dateFmt(groupBy, toLocal: true)]);
     }
 
     return coalesce([localDateTime.dateFmt(groupBy), createdAt.dateFmt(groupBy, toLocal: true)]);
   }
 }
 
+final _dayFormat = DateFormat("y-M-d", 'en');
+final _monthFormat = DateFormat("y-M", 'en');
+
 extension on String {
   DateTime truncateDate(GroupAssetsBy groupBy) {
-    final format = switch (groupBy) {
-      GroupAssetsBy.day || GroupAssetsBy.auto => "y-M-d",
-      GroupAssetsBy.month => "y-M",
+    if (groupBy == GroupAssetsBy.none) {
+      throw ArgumentError("GroupAssetsBy.none is not supported for date formatting");
+    }
+    // Fast-path ISO parsing ("YYYY-MM-DD" or "YYYY-MM") without DateFormat allocation overhead
+    final parts = split('-');
+    if (parts.length >= 2) {
+      final year = int.tryParse(parts[0]);
+      final month = int.tryParse(parts[1]);
+      final day = (groupBy == GroupAssetsBy.month || parts.length < 3) ? 1 : (int.tryParse(parts[2]) ?? 1);
+      if (year != null && month != null) {
+        return DateTime(year, month, day);
+      }
+    }
+    return switch (groupBy) {
+      GroupAssetsBy.day || GroupAssetsBy.auto => _dayFormat.parse(this),
+      GroupAssetsBy.month => _monthFormat.parse(this),
       GroupAssetsBy.none => throw ArgumentError("GroupAssetsBy.none is not supported for date formatting"),
     };
-    return DateFormat(format, 'en').parse(this);
   }
 }

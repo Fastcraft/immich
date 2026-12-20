@@ -35,12 +35,16 @@ class PhotoViewCore extends StatefulWidget {
     required this.enableRotation,
     required this.onTapUp,
     required this.onTapDown,
+    this.onDoubleTap,
+    this.onDoubleTapDown,
     required this.onDragStart,
     required this.onDragEnd,
     required this.onDragUpdate,
     required this.onDragCancel,
     required this.onScaleEnd,
     required this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
     required this.gestureDetectorBehavior,
     required this.controller,
     required this.scaleBoundaries,
@@ -51,6 +55,7 @@ class PhotoViewCore extends StatefulWidget {
     required this.filterQuality,
     required this.disableGestures,
     required this.disableScaleGestures,
+    this.enableDoubleTapZoom = true,
     required this.enablePanAlways,
   }) : customChild = null;
 
@@ -62,12 +67,16 @@ class PhotoViewCore extends StatefulWidget {
     required this.enableRotation,
     this.onTapUp,
     this.onTapDown,
+    this.onDoubleTap,
+    this.onDoubleTapDown,
     this.onDragStart,
     this.onDragEnd,
     this.onDragUpdate,
     this.onDragCancel,
     this.onScaleEnd,
     this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
     this.gestureDetectorBehavior,
     required this.controller,
     required this.scaleBoundaries,
@@ -78,6 +87,7 @@ class PhotoViewCore extends StatefulWidget {
     required this.filterQuality,
     required this.disableGestures,
     required this.disableScaleGestures,
+    this.enableDoubleTapZoom = true,
     required this.enablePanAlways,
   }) : semanticLabel = null,
        imageProvider = null,
@@ -99,6 +109,8 @@ class PhotoViewCore extends StatefulWidget {
 
   final PhotoViewImageTapUpCallback? onTapUp;
   final PhotoViewImageTapDownCallback? onTapDown;
+  final VoidCallback? onDoubleTap;
+  final GestureTapDownCallback? onDoubleTapDown;
   final PhotoViewImageScaleEndCallback? onScaleEnd;
 
   final PhotoViewImageDragStartCallback? onDragStart;
@@ -107,11 +119,14 @@ class PhotoViewCore extends StatefulWidget {
   final VoidCallback? onDragCancel;
 
   final PhotoViewImageLongPressStartCallback? onLongPressStart;
+  final GestureLongPressEndCallback? onLongPressEnd;
+  final VoidCallback? onLongPressCancel;
 
   final HitTestBehavior? gestureDetectorBehavior;
   final bool tightMode;
   final bool disableGestures;
   final bool disableScaleGestures;
+  final bool enableDoubleTapZoom;
   final bool enablePanAlways;
 
   final FilterQuality filterQuality;
@@ -391,9 +406,13 @@ class PhotoViewCoreState extends State<PhotoViewCore>
             return child;
           }
 
+          final VoidCallback? effectiveDoubleTap = widget.onDoubleTap ??
+              (widget.disableScaleGestures || !widget.enableDoubleTapZoom ? null : onDoubleTap);
+
           return PhotoViewGestureDetector(
             disableScaleGestures: widget.disableScaleGestures,
-            onDoubleTap: widget.disableScaleGestures ? null : onDoubleTap,
+            onDoubleTap: effectiveDoubleTap,
+            onDoubleTapDown: widget.onDoubleTapDown,
             onScaleStart: widget.disableScaleGestures ? null : onScaleStart,
             onScaleUpdate: widget.disableScaleGestures ? null : onScaleUpdate,
             onScaleEnd: widget.disableScaleGestures ? null : onScaleEnd,
@@ -413,6 +432,8 @@ class PhotoViewCoreState extends State<PhotoViewCore>
             onLongPressStart: widget.onLongPressStart != null
                 ? (details) => widget.onLongPressStart!(context, details, value)
                 : null,
+            onLongPressEnd: widget.onLongPressEnd,
+            onLongPressCancel: widget.onLongPressCancel,
             child: child,
           );
         } else {

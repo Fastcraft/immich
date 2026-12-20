@@ -6,6 +6,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/presentation/pages/asset_selection_timeline.page.dart';
+import 'package:immich_mobile/presentation/widgets/album/asset_source_picker_modal.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -14,7 +16,9 @@ import 'package:immich_mobile/widgets/common/immich_toast.dart';
 
 @RoutePage()
 class CreateAlbumPage extends ConsumerStatefulWidget {
-  const CreateAlbumPage({super.key});
+  final Set<BaseAsset>? initialAssets;
+
+  const CreateAlbumPage({super.key, this.initialAssets});
 
   @override
   ConsumerState<CreateAlbumPage> createState() => _CreateAlbumPageState();
@@ -27,16 +31,26 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
   FocusNode albumDescriptionTextFieldFocusNode = FocusNode();
   bool isAlbumTitleTextFieldFocus = false;
   bool isCreatingAlbum = false;
+  bool _hasNonEmptyTitle = false;
   Set<BaseAsset> selectedAssets = {};
 
   @override
   void initState() {
     super.initState();
+    if (widget.initialAssets != null) {
+      selectedAssets = widget.initialAssets!.toSet();
+    }
+    _hasNonEmptyTitle = albumTitleController.text.trim().isNotEmpty;
     albumTitleController.addListener(_onTitleChanged);
   }
 
   void _onTitleChanged() {
-    setState(() {});
+    final hasTitle = albumTitleController.text.trim().isNotEmpty;
+    if (_hasNonEmptyTitle != hasTitle) {
+      setState(() {
+        _hasNonEmptyTitle = hasTitle;
+      });
+    }
   }
 
   @override
@@ -49,7 +63,7 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
     super.dispose();
   }
 
-  bool get _canCreateAlbum => albumTitleController.text.trim().isNotEmpty && !isCreatingAlbum;
+  bool get _canCreateAlbum => _hasNonEmptyTitle && !isCreatingAlbum;
 
   String _getEffectiveTitle() {
     return albumTitleController.text.isNotEmpty ? albumTitleController.text : context.t.create_album_page_untitled;
@@ -98,27 +112,69 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
   Widget _buildSelectPhotosButton() {
     return Padding(
       padding: const EdgeInsets.all(16.0),
-      child: FilledButton.icon(
-        style: FilledButton.styleFrom(
-          alignment: Alignment.centerLeft,
-          padding: const EdgeInsets.symmetric(vertical: 24.0, horizontal: 16.0),
-          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10.0))),
-          backgroundColor: context.colorScheme.surfaceContainerHigh,
-        ),
-        onPressed: onSelectPhotos,
-        icon: Icon(Icons.add_rounded, color: context.primaryColor),
-        label: Padding(
-          padding: const EdgeInsets.only(left: 8.0),
-          child: Text(
-            context.t.create_shared_album_page_share_select_photos,
-            style: context.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, color: context.primaryColor),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(vertical: 20.0, horizontal: 16.0),
+              shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(12.0))),
+              backgroundColor: context.colorScheme.surfaceContainerHigh,
+            ),
+            onPressed: onSelectPhotos,
+            icon: Icon(Icons.add_photo_alternate_rounded, color: context.primaryColor),
+            label: Padding(
+              padding: const EdgeInsets.only(left: 8.0),
+              child: Text(
+                context.t.create_shared_album_page_share_select_photos,
+                style: context.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, color: context.primaryColor),
+              ),
+            ),
           ),
-        ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14.0, horizontal: 8.0),
+                    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10.0))),
+                  ),
+                  onPressed: onSelectDevicePhotos,
+                  icon: const Icon(Icons.phone_android_rounded, size: 20),
+                  label: Text(
+                    context.t.on_this_device,
+                    style: context.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14.0, horizontal: 8.0),
+                    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10.0))),
+                  ),
+                  onPressed: onSelectFavorites,
+                  icon: const Icon(Icons.favorite_rounded, size: 20),
+                  label: Text(
+                    context.t.favorites,
+                    style: context.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildSelectedImageGrid() {
+    final assetsList = selectedAssets.toList(growable: false);
     return SliverPadding(
       padding: const EdgeInsets.only(top: 16.0),
       sliver: SliverGrid(
@@ -128,12 +184,12 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
           mainAxisSpacing: 1.0,
         ),
         delegate: SliverChildBuilderDelegate((context, index) {
-          final asset = selectedAssets.elementAt(index);
+          final asset = assetsList[index];
           return GestureDetector(
             onTap: onBackgroundTapped,
             child: Thumbnail.fromAsset(asset: asset),
           );
-        }, childCount: selectedAssets.length),
+        }, childCount: assetsList.length),
       ),
     );
   }
@@ -152,11 +208,51 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
   }
 
   Future<void> onSelectPhotos() async {
-    final assets = await context.pushRoute<Set<BaseAsset>>(
-      AssetSelectionTimelineRoute(lockedSelectionAssets: selectedAssets),
+    final assets = await showAssetSourceSelectionSheet(
+      context: context,
+      ref: ref,
+      lockedAssets: selectedAssets,
     );
 
-    if (assets == null || assets.isEmpty) {
+    if (!mounted || assets == null || assets.isEmpty) {
+      return;
+    }
+
+    setState(() {
+      selectedAssets = selectedAssets.union(assets);
+    });
+  }
+
+  Future<void> onSelectDevicePhotos() async {
+    final assets = await Navigator.of(context).push<Set<BaseAsset>>(
+      MaterialPageRoute(
+        builder: (_) => AssetSelectionTimelinePage(
+          lockedSelectionAssets: selectedAssets,
+          source: AssetSelectionSource.localAlbum,
+        ),
+      ),
+    );
+
+    if (!mounted || assets == null || assets.isEmpty) {
+      return;
+    }
+
+    setState(() {
+      selectedAssets = selectedAssets.union(assets);
+    });
+  }
+
+  Future<void> onSelectFavorites() async {
+    final assets = await Navigator.of(context).push<Set<BaseAsset>>(
+      MaterialPageRoute(
+        builder: (_) => AssetSelectionTimelinePage(
+          lockedSelectionAssets: selectedAssets,
+          source: AssetSelectionSource.favorite,
+        ),
+      ),
+    );
+
+    if (!mounted || assets == null || assets.isEmpty) {
       return;
     }
 
@@ -240,6 +336,18 @@ class _CreateAlbumPageState extends ConsumerState<CreateAlbumPage> {
               iconData: Icons.add_photo_alternate_outlined,
               onPressed: onSelectPhotos,
               labelText: context.t.add_photos,
+            ),
+            const SizedBox(width: 8),
+            AlbumActionFilledButton(
+              iconData: Icons.phone_android_rounded,
+              onPressed: onSelectDevicePhotos,
+              labelText: context.t.on_this_device,
+            ),
+            const SizedBox(width: 8),
+            AlbumActionFilledButton(
+              iconData: Icons.favorite_rounded,
+              onPressed: onSelectFavorites,
+              labelText: context.t.favorites,
             ),
           ],
         ),
@@ -366,9 +474,12 @@ class _AlbumViewerEditableDescription extends StatefulWidget {
 }
 
 class _AlbumViewerEditableDescriptionState extends State<_AlbumViewerEditableDescription> {
+  bool _hasText = false;
+
   @override
   void initState() {
     super.initState();
+    _hasText = widget.textController.text.isNotEmpty;
     widget.focusNode.addListener(_onFocusModeChange);
     widget.textController.addListener(_onTextChange);
   }
@@ -389,7 +500,12 @@ class _AlbumViewerEditableDescriptionState extends State<_AlbumViewerEditableDes
   }
 
   void _onTextChange() {
-    setState(() {});
+    final hasText = widget.textController.text.isNotEmpty;
+    if (hasText != _hasText) {
+      setState(() {
+        _hasText = hasText;
+      });
+    }
   }
 
   @override

@@ -23,6 +23,7 @@ enum SettingsKey<T> {
   viewerLoadOriginalVideo<bool>(),
   viewerAutoPlayVideo<bool>(),
   viewerTapToNavigate<bool>(),
+  viewerSkipSeconds<int>(),
 
   // Network
   networkAutoEndpointSwitching<bool>(),
@@ -49,6 +50,9 @@ enum SettingsKey<T> {
   timelineGroupAssetsBy<GroupAssetsBy>(codec: EnumCodec(GroupAssetsBy.values)),
   timelineStorageIndicator<bool>(),
   timelineSmoothScrubbing<bool>(),
+  timelineFavoriteSortBy<SortAssetsBy>(codec: EnumCodec(SortAssetsBy.values)),
+  timelineVideoSortBy<SortAssetsBy>(codec: EnumCodec(SortAssetsBy.values)),
+  timelineNotInAlbumSortBy<SortAssetsBy>(codec: EnumCodec(SortAssetsBy.values)),
 
   // Log
   logLevel<LogLevel>(codec: EnumCodec(LogLevel.values)),

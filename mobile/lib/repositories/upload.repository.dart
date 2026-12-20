@@ -10,6 +10,7 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 
 final uploadRepositoryProvider = Provider((ref) => UploadRepository());
 
@@ -67,6 +68,29 @@ class UploadRepository {
     Client? httpClient,
   }) async {
     final String savedEndpoint = Store.get(StoreKey.serverEndpoint);
+    final String? accessToken = Store.tryGet(StoreKey.accessToken);
+
+    var ext = p.extension(originalFileName);
+    if (ext.isEmpty) {
+      ext = p.extension(file.path);
+    }
+    if (ext.isEmpty) {
+      ext = await _detectExtensionFromBytes(file);
+    }
+    final normalizedOriginalFileName = p.extension(originalFileName).isEmpty
+        ? p.setExtension(originalFileName, ext)
+        : originalFileName;
+
+    final requestFields = Map<String, String>.from(fields);
+    if (!requestFields.containsKey('filename') || p.extension(requestFields['filename'] ?? '').isEmpty) {
+      requestFields['filename'] = normalizedOriginalFileName;
+    }
+
+    final base = p.basenameWithoutExtension(normalizedOriginalFileName);
+    // Replace non-ASCII and header-unsafe characters with '_' for RFC-compliant HTTP headers
+    final safeBase = base.replaceAll(RegExp(r'[^\x20-\x7E]'), '_').replaceAll(RegExp(r'["\\]'), '_').trim();
+    final headerFileName = (safeBase.isEmpty ? 'upload' : safeBase) + ext;
+    final fileLength = await file.length();
 
     ProgressMultipartRequest buildRequest() {
       final request = ProgressMultipartRequest(
@@ -75,8 +99,14 @@ class UploadRepository {
         abortTrigger: cancelToken?.future,
         onProgress: onProgress,
       );
-      request.fields.addAll(fields);
-      request.files.add(MultipartFile("assetData", file.openRead(), file.lengthSync(), filename: originalFileName));
+      if (accessToken != null && accessToken.isNotEmpty) {
+        request.headers['x-immich-user-token'] = accessToken;
+        request.headers['Authorization'] = 'Bearer $accessToken';
+      }
+      request.fields.addAll(requestFields);
+      request.files.add(
+        MultipartFile("assetData", file.openRead(0, fileLength), fileLength, filename: headerFileName),
+      );
       return request;
     }
 
@@ -127,6 +157,57 @@ class UploadRepository {
       logger.warning("Error uploading $logContext", error, stackTrace);
       return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
     }
+  }
+
+  Future<String> _detectExtensionFromBytes(File file) async {
+    RandomAccessFile? raf;
+    try {
+      raf = await file.open();
+      final bytes = await raf.read(16);
+      if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+        return '.jpg';
+      }
+      if (bytes.length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
+        return '.png';
+      }
+      if (bytes.length >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) {
+        return '.gif';
+      }
+      if (bytes.length >= 12 &&
+          bytes[0] == 0x52 &&
+          bytes[1] == 0x49 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x46 &&
+          bytes[8] == 0x57 &&
+          bytes[9] == 0x45 &&
+          bytes[10] == 0x42 &&
+          bytes[11] == 0x50) {
+        return '.webp';
+      }
+      if (bytes.length >= 12 && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70) {
+        final brand = String.fromCharCodes(bytes.sublist(8, 12));
+        if (brand == 'heic' || brand == 'heix' || brand == 'mif1' || brand == 'msf1') {
+          return '.heic';
+        }
+        if (brand == 'avif' || brand == 'avis') {
+          return '.avif';
+        }
+        if (brand == 'qt  ') {
+          return '.mov';
+        }
+        return '.mp4';
+      }
+      if (bytes.length >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) {
+        return '.mkv';
+      }
+    } catch (_) {
+      // Fall through to default extension
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+    }
+    return '.mp4';
   }
 }
 

@@ -300,7 +300,19 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(resumeSession());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(resumeSession());
+      }
+    });
+  }
+
+  void logConnectionInfo(String? endpoint) {
+    if (endpoint == null) {
+      return;
+    }
+
+    log.info("Resuming session at $endpoint");
   }
 
   Future<void> resumeSession() async {
@@ -309,13 +321,18 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
     final accessToken = Store.tryGet(StoreKey.accessToken);
 
     if (accessToken != null && serverUrl != null && endpoint != null) {
+      final authNotifier = ref.read(authProvider.notifier);
+      final appRouter = ref.read(appRouterProvider);
       final infoProvider = ref.read(serverInfoProvider.notifier);
       final wsProvider = ref.read(websocketProvider.notifier);
       final backgroundManager = ref.read(backgroundSyncProvider);
       final backupNotifier = ref.read(backupProvider.notifier);
       final lifeCycle = ref.read(appStateProvider.notifier);
       final viewIntentHandler = ref.read(viewIntentHandlerProvider);
-      final authNotifier = ref.read(authProvider.notifier);
+
+      if (context.router.current.name == SplashScreenRoute.name) {
+        unawaited(context.router.replaceAll([const TabShellRoute(), ?widget.deepLink]));
+      }
 
       unawaited(
         authNotifier
@@ -324,7 +341,8 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
               log.warning('Failed to resolve server endpoint', error, stackTrace);
               return null;
             })
-            .then((_) async {
+            .then((resolvedEndpoint) async {
+              logConnectionInfo(resolvedEndpoint);
               if (Store.tryGet(StoreKey.accessToken) != accessToken) {
                 return false;
               }
@@ -343,7 +361,7 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
 
                   bool syncSuccess = false;
                   await Future.wait([
-                    backgroundManager.syncLocal(full: true),
+                    backgroundManager.syncLocal(full: false),
                     backgroundManager.syncRemote().then((success) => syncSuccess = success),
                   ]);
 
@@ -374,20 +392,16 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
                   return;
                 }
 
-                unawaited(ref.read(authProvider.notifier).logout());
-                unawaited(context.router.replaceAll([const LoginRoute()]));
+                unawaited(authNotifier.logout());
+                unawaited(appRouter.replaceAll([const LoginRoute()]));
               },
-            ),
-      );
+            );
+      }());
     } else {
       log.severe('Missing crucial offline login info - Logging out completely');
       unawaited(ref.read(authProvider.notifier).logout());
       unawaited(context.router.replaceAll([const LoginRoute()]));
       return;
-    }
-
-    if (context.router.current.name == SplashScreenRoute.name) {
-      unawaited(context.router.replaceAll([const TabShellRoute(), ?widget.deepLink]));
     }
   }
 

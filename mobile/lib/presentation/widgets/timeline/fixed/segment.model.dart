@@ -126,7 +126,7 @@ class _FixedSegmentRow extends ConsumerWidget {
       builder: (context) => FutureBuilder<List<BaseAsset>>(
         future: assets,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done || snapshot.hasError || !snapshot.hasData) {
             return _buildPlaceholder(context);
           }
           return _buildAssetRow(context, snapshot.requireData, timelineService, isDynamicLayout);
@@ -145,10 +145,15 @@ class _FixedSegmentRow extends ConsumerWidget {
     TimelineService timelineService,
     bool isDynamicLayout,
   ) {
+    if (assets.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final widths = List.filled(assets.length, tileHeight);
 
     if (isDynamicLayout) {
-      final aspectRatios = assets.map((e) => (e.width ?? 1) / (e.height ?? 1)).toList();
+      final aspectRatios = assets
+          .map((e) => (e.width != null && e.height != null && e.width! > 0 && e.height! > 0) ? e.width! / e.height! : 1.0)
+          .toList(growable: false);
       final meanAspectRatio = aspectRatios.sum / assets.length;
 
       // 1: mean width

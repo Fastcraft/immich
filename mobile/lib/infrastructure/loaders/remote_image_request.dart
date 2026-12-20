@@ -14,13 +14,21 @@ class RemoteImageRequest extends ImageRequest {
       return null;
     }
 
-    final info = await remoteImageApi.requestImage(
-      uri,
-      requestId: requestId,
-      preferEncoded: false,
-      width: decodeSize?.width.ceil(),
-      height: decodeSize?.height.ceil(),
-    );
+    final Map<String, int>? info;
+    try {
+      info = await remoteImageApi.requestImage(
+        uri,
+        requestId: requestId,
+        preferEncoded: false,
+        width: decodeSize?.width.ceil(),
+        height: decodeSize?.height.ceil(),
+      );
+    } on PlatformException catch (e) {
+      if (e.message?.contains('404') == true || e.details?.toString().contains('404') == true) {
+        return null;
+      }
+      rethrow;
+    }
     try {
       final frame = await _firstFrame(await _codecFromResponse(info, decodeSize: decodeSize));
       return frame == null ? null : ImageInfo(image: frame.image, scale: scale);
@@ -37,13 +45,21 @@ class RemoteImageRequest extends ImageRequest {
       return null;
     }
 
-    final info = await remoteImageApi.requestImage(
-      uri,
-      requestId: requestId,
-      preferEncoded: true,
-      width: null,
-      height: null,
-    );
+    final Map<String, int>? info;
+    try {
+      info = await remoteImageApi.requestImage(
+        uri,
+        requestId: requestId,
+        preferEncoded: true,
+        width: null,
+        height: null,
+      );
+    } on PlatformException catch (e) {
+      if (e.message?.contains('404') == true || e.details?.toString().contains('404') == true) {
+        return null;
+      }
+      rethrow;
+    }
     final result = await _codecFromResponse(info);
     return result?.$1;
   }

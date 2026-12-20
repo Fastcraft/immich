@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/gestures.dart' show Drag, kTouchSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/events.model.dart';
@@ -15,19 +17,21 @@ import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_details.wi
 import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_stack.provider.dart';
 import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_stack.widget.dart';
 import 'package:immich_mobile/presentation/widgets/asset_viewer/ocr_overlay.widget.dart';
+import 'package:immich_mobile/presentation/widgets/asset_viewer/video_playback_feedback.widget.dart';
 import 'package:immich_mobile/presentation/widgets/asset_viewer/video_viewer.widget.dart';
 import 'package:immich_mobile/presentation/widgets/images/image_provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/progressive_image.widget.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/is_motion_video_playing.provider.dart';
+import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/view_intent/view_intent_file_path.provider.dart';
 import 'package:immich_mobile/widgets/common/immich_loading_indicator.dart';
 import 'package:immich_mobile/widgets/photo_view/photo_view.dart';
 
-enum _DragIntent { none, scroll, dismiss }
+enum _DragIntent { none, scroll, dismiss, brightness, volume }
 
 class AssetPage extends ConsumerStatefulWidget {
   final int index;
@@ -60,17 +64,39 @@ class _AssetPageState extends ConsumerState<AssetPage> {
   double _snapOffset = 0.0;
   static const double _maxImagePixelSize = 12.0;
 
+  final _feedbackController = VideoPlaybackFeedbackController();
+  bool _isSkipFeedbackActive = false;
+  bool _isFastForwarding = false;
+  String? _fastForwardingAssetId;
+  bool _isLoadingAsset = false;
+  Offset? _lastDoubleTapDownPosition;
+
+  static const _viewerControlsChannel = MethodChannel('app.alextran.immich/viewer_controls');
+
   DragStartDetails? _dragStart;
   _DragIntent _dragIntent = _DragIntent.none;
   Drag? _drag;
+
+  _DragIntent? _hudType;
+  double _hudValue = 0.5;
+  bool _didAdjustBrightness = false;
+  Timer? _hudHideTimer;
 
   BaseAsset? _asset;
 
   @override
   void initState() {
     super.initState();
+    _feedbackController.onActiveChanged = (active) {
+      if (mounted && _isSkipFeedbackActive != active) {
+        setState(() => _isSkipFeedbackActive = active);
+      }
+    };
     _eventSubscription = EventStream.shared.listen(_onEvent);
     _asset = ref.read(timelineServiceProvider).getAssetSafe(widget.index);
+    if (_asset == null) {
+      unawaited(_loadAssetAsync());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) {
         return;
@@ -87,11 +113,42 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
       _asset = ref.read(timelineServiceProvider).getAssetSafe(widget.index);
+      if (_asset == null) {
+        unawaited(_loadAssetAsync());
+      }
+    }
+  }
+
+  Future<void> _loadAssetAsync() async {
+    if (_isLoadingAsset) {
+      return;
+    }
+    _isLoadingAsset = true;
+    try {
+      final asset = await ref.read(timelineServiceProvider).getAssetAsync(widget.index);
+      if (mounted && asset != null && _asset != asset) {
+        setState(() => _asset = asset);
+      }
+    } finally {
+      _isLoadingAsset = false;
     }
   }
 
   @override
   void dispose() {
+    _hudHideTimer?.cancel();
+    if (_didAdjustBrightness && Platform.isAndroid) {
+      unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': -1.0}).catchError((_) {}));
+    }
+    _feedbackController.onActiveChanged = null;
+    final ffAssetId = _fastForwardingAssetId ?? _asset?.id;
+    if (_isFastForwarding && ffAssetId != null) {
+      try {
+        final notifier = ref.read(videoPlayerProvider(ffAssetId).notifier);
+        final baseSpeed = ref.read(videoPlayerProvider(ffAssetId)).playbackSpeed;
+        unawaited(notifier.setPlaybackSpeed(baseSpeed, temporary: true));
+      } catch (_) {}
+    }
     _scrollController.dispose();
     unawaited(_scaleBoundarySub?.cancel());
     unawaited(_eventSubscription?.cancel());
@@ -108,6 +165,8 @@ class _AssetPageState extends ConsumerState<AssetPage> {
           _isZoomed = false;
           _viewer.setZoomed(false);
           setState(() => _asset = asset);
+        } else if (_asset == null) {
+          unawaited(_loadAssetAsync());
         }
       default:
     }
@@ -147,7 +206,35 @@ class _AssetPageState extends ConsumerState<AssetPage> {
     if (_showingDetails) {
       _dragIntent = _DragIntent.scroll;
       _startProxyDrag();
+      return;
     }
+
+    if (!_isZoomed && (_asset?.isVideo ?? false) && Platform.isAndroid) {
+      final dx = details.globalPosition.dx;
+      final width = context.width;
+      if (dx < width * 0.25) {
+        _dragIntent = _DragIntent.brightness;
+        _hudHideTimer?.cancel();
+        unawaited(_initGestureControl(_DragIntent.brightness));
+      } else if (dx > width * 0.75) {
+        _dragIntent = _DragIntent.volume;
+        _hudHideTimer?.cancel();
+        unawaited(_initGestureControl(_DragIntent.volume));
+      }
+    }
+  }
+
+  Future<void> _initGestureControl(_DragIntent intent) async {
+    try {
+      final method = intent == _DragIntent.brightness ? 'getBrightness' : 'getVolume';
+      final result = await _viewerControlsChannel.invokeMethod<num>(method);
+      if (mounted && _dragIntent == intent && result != null) {
+        setState(() {
+          _hudType = intent;
+          _hudValue = result.toDouble().clamp(intent == _DragIntent.brightness ? 0.01 : 0.0, 1.0);
+        });
+      }
+    } catch (_) {}
   }
 
   void _startProxyDrag() {
@@ -183,6 +270,22 @@ class _AssetPageState extends ConsumerState<AssetPage> {
         _syncShowingDetails();
       case _DragIntent.dismiss:
         _handleDragDown(context, details.localPosition - _dragStart!.localPosition);
+      case _DragIntent.brightness:
+      case _DragIntent.volume:
+        final delta = -details.delta.dy / (context.height * 0.45);
+        final minVal = _dragIntent == _DragIntent.brightness ? 0.01 : 0.0;
+        final nextValue = (_hudValue + delta).clamp(minVal, 1.0);
+        final activeIntent = _dragIntent;
+        setState(() {
+          _hudType = activeIntent;
+          _hudValue = nextValue;
+        });
+        if (activeIntent == _DragIntent.brightness) {
+          _didAdjustBrightness = true;
+          unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': nextValue}).catchError((_) {}));
+        } else {
+          unawaited(_viewerControlsChannel.invokeMethod('setVolume', {'value': nextValue}).catchError((_) {}));
+        }
     }
   }
 
@@ -227,6 +330,14 @@ class _AssetPageState extends ConsumerState<AssetPage> {
                 setState(() => _isDismissAnimating = false);
               }),
         );
+      case _DragIntent.brightness:
+      case _DragIntent.volume:
+        _hudHideTimer?.cancel();
+        _hudHideTimer = Timer(const Duration(milliseconds: 700), () {
+          if (mounted) {
+            setState(() => _hudType = null);
+          }
+        });
     }
   }
 
@@ -296,6 +407,125 @@ class _AssetPageState extends ConsumerState<AssetPage> {
   void _onLongPress(BuildContext context, LongPressStartDetails details, PhotoViewControllerValue controllerValue) =>
       ref.read(isPlayingMotionVideoProvider.notifier).playing = true;
 
+  void _onVideoTapUp(
+    BuildContext context,
+    TapUpDetails details,
+    PhotoViewControllerValue controllerValue,
+    BaseAsset asset,
+  ) {
+    if (_showingDetails || _dragStart != null) {
+      return;
+    }
+
+    if (_feedbackController.isActive && asset.isVideo) {
+      final isLeftSide = details.globalPosition.dx < context.width / 2;
+      _triggerVideoSkip(asset, isLeftSide: isLeftSide);
+      return;
+    }
+
+    _onTapUp(context, details, controllerValue);
+  }
+
+  void _onVideoDoubleTapDown(TapDownDetails details) {
+    _lastDoubleTapDownPosition = details.globalPosition;
+  }
+
+  void _onVideoDoubleTap(BaseAsset asset) {
+    if (_showingDetails || _dragStart != null) {
+      return;
+    }
+
+    final pos = _lastDoubleTapDownPosition;
+    if (pos == null) {
+      return;
+    }
+
+    final screenWidth = context.width;
+    final isLeftSide = pos.dx < screenWidth / 2;
+    _triggerVideoSkip(asset, isLeftSide: isLeftSide);
+  }
+
+  void _triggerVideoSkip(BaseAsset asset, {required bool isLeftSide}) {
+    final videoState = ref.read(videoPlayerProvider(asset.id));
+    final notifier = ref.read(videoPlayerProvider(asset.id).notifier);
+    final effectiveDuration = videoState.duration > Duration.zero ? videoState.duration : asset.duration;
+    final currentPosition = notifier.effectivePosition;
+
+    // Guard against uninitialized or zero-length video
+    if (effectiveDuration <= Duration.zero) {
+      return;
+    }
+
+    final configuredSkip = ref.read(appConfigProvider).viewer.skipSeconds.clamp(5, 30);
+    final skipDuration = Duration(seconds: configuredSkip);
+    const startThreshold = Duration(milliseconds: 150);
+    final endMargin = effectiveDuration >= skipDuration
+        ? const Duration(milliseconds: 1000)
+        : const Duration(milliseconds: 250);
+
+    if (effectiveDuration < skipDuration) {
+      // For short videos (<skipDuration), jump safely to beginning or near end without crashing
+      if (isLeftSide) {
+        if (currentPosition <= startThreshold) {
+          return;
+        }
+        final skipSeconds = (currentPosition.inMilliseconds / 1000).ceil().clamp(1, configuredSkip);
+        notifier.seekTo(Duration.zero);
+        _feedbackController.triggerSkip(SkipDirection.rewind, seconds: skipSeconds);
+      } else {
+        if (currentPosition >= effectiveDuration - endMargin) {
+          return;
+        }
+        final remaining = effectiveDuration - currentPosition;
+        final skipSeconds = (remaining.inMilliseconds / 1000).ceil().clamp(1, configuredSkip);
+        final safeEnd = effectiveDuration > endMargin ? effectiveDuration - endMargin : Duration.zero;
+        notifier.seekTo(safeEnd);
+        _feedbackController.triggerSkip(SkipDirection.forward, seconds: skipSeconds);
+      }
+    } else {
+      // For regular videos (>=skipDuration)
+      if (isLeftSide) {
+        if (currentPosition <= startThreshold) {
+          return;
+        }
+        notifier.seekRelative(-skipDuration, fallbackDuration: effectiveDuration);
+        _feedbackController.triggerSkip(SkipDirection.rewind, seconds: configuredSkip);
+      } else {
+        if (currentPosition >= effectiveDuration - endMargin) {
+          return;
+        }
+        notifier.seekRelative(skipDuration, fallbackDuration: effectiveDuration);
+        _feedbackController.triggerSkip(SkipDirection.forward, seconds: configuredSkip);
+      }
+    }
+    unawaited(HapticFeedback.lightImpact());
+  }
+
+  void _onVideoLongPressStart(BaseAsset asset) {
+    if (_showingDetails || _dragStart != null) {
+      return;
+    }
+    _fastForwardingAssetId = asset.id;
+    setState(() => _isFastForwarding = true);
+    unawaited(ref.read(videoPlayerProvider(asset.id).notifier).setPlaybackSpeed(2.0, temporary: true));
+    unawaited(HapticFeedback.mediumImpact());
+  }
+
+  void _onVideoLongPressEnd(BaseAsset asset) {
+    if (!_isFastForwarding) {
+      return;
+    }
+    _fastForwardingAssetId = null;
+    setState(() => _isFastForwarding = false);
+    final notifier = ref.read(videoPlayerProvider(asset.id).notifier);
+    final baseSpeed = ref.read(videoPlayerProvider(asset.id)).playbackSpeed;
+    unawaited(notifier.setPlaybackSpeed(baseSpeed, temporary: true));
+  }
+
+  void _onVideoLongPressCancel(BaseAsset asset) {
+    _onVideoLongPressEnd(asset);
+  }
+
   void _onScaleStateChanged(PhotoViewScaleState scaleState) {
     _isZoomed = scaleState == PhotoViewScaleState.zoomedIn || scaleState == PhotoViewScaleState.covering;
     _viewer.setZoomed(_isZoomed);
@@ -338,7 +568,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       return sb.childSize.height * sb.initialScale;
     }
 
-    if (asset == null || asset.width == null || asset.height == null) {
+    if (asset == null || asset.width == null || asset.height == null || asset.width! <= 0 || asset.height! <= 0) {
       return maxHeight;
     }
 
@@ -401,14 +631,20 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
     return PhotoView.customChild(
       key: Key(asset.heroTag),
-      childSize: asset.width != null && asset.height != null
+      childSize: asset.width != null && asset.height != null && asset.width! > 0 && asset.height! > 0
           ? Size(asset.width!.toDouble(), asset.height!.toDouble())
           : null,
       onDragStart: _onDragStart,
       onDragUpdate: _onDragUpdate,
       onDragEnd: _onDragEnd,
       onDragCancel: _onDragCancel,
-      onTapUp: _onTapUp,
+      onTapUp: (ctx, details, val) => _onVideoTapUp(ctx, details, val, asset),
+      enableDoubleTapZoom: false,
+      onDoubleTapDown: _isSkipFeedbackActive ? null : _onVideoDoubleTapDown,
+      onDoubleTap: _isSkipFeedbackActive ? null : () => _onVideoDoubleTap(asset),
+      onLongPressStart: (_, _, _) => _onVideoLongPressStart(asset),
+      onLongPressEnd: (_) => _onVideoLongPressEnd(asset),
+      onLongPressCancel: () => _onVideoLongPressCancel(asset),
       scaleStateChangedCallback: _onScaleStateChanged,
       heroAttributes: heroAttributes,
       filterQuality: FilterQuality.high,
@@ -425,7 +661,18 @@ class _AssetPageState extends ConsumerState<AssetPage> {
         asset: asset,
         localFilePath: localFilePath,
         isCurrent: isCurrent,
-        image: Image(image: imageProvider, fit: BoxFit.contain, alignment: Alignment.center),
+        image: Stack(
+          fit: StackFit.expand,
+          children: [
+            Thumbnail.fromAsset(asset: asset, fit: BoxFit.contain),
+            Image(
+              image: imageProvider,
+              fit: BoxFit.contain,
+              alignment: Alignment.center,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -447,6 +694,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
     final asset = _asset;
     if (asset == null) {
+      unawaited(_loadAssetAsync());
       return const Center(child: ImmichLoadingIndicator());
     }
 
@@ -487,18 +735,85 @@ class _AssetPageState extends ConsumerState<AssetPage> {
                 SizedBox(
                   width: viewportWidth,
                   height: viewportHeight,
-                  child: _buildPhotoView(
-                    asset: displayAsset,
-                    heroAttributes: isCurrent
-                        ? PhotoViewHeroAttributes(tag: '${asset.heroTag}_${widget.heroOffset}')
-                        : null,
-                    isCurrent: isCurrent,
-                    isPlayingMotionVideo: isPlayingMotionVideo,
-                    localFilePath: viewIntentFilePath,
-                    remoteThumbnailSize: thumbnailSize,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _buildPhotoView(
+                        asset: displayAsset,
+                        heroAttributes: isCurrent
+                            ? PhotoViewHeroAttributes(tag: '${asset.heroTag}_${widget.heroOffset}')
+                            : null,
+                        isCurrent: isCurrent,
+                        isPlayingMotionVideo: isPlayingMotionVideo,
+                        localFilePath: viewIntentFilePath,
+                        remoteThumbnailSize: thumbnailSize,
+                      ),
+                      if (displayAsset.isVideo)
+                        Positioned(
+                          top: (viewportHeight - imageHeight) / 2,
+                          left: 0,
+                          width: viewportWidth,
+                          height: imageHeight,
+                          child: VideoPlaybackFeedback(
+                            isFastForwarding: _isFastForwarding,
+                            controller: _feedbackController,
+                          ),
+                        ),
+                      if (_hudType != null)
+                        IgnorePointer(
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.7),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _hudType == _DragIntent.brightness
+                                        ? Icons.brightness_6_rounded
+                                        : (_hudValue <= 0.001 ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+                                    color: Colors.white,
+                                    size: 28,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SizedBox(
+                                    width: 120,
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: LinearProgressIndicator(
+                                        value: _hudValue,
+                                        minHeight: 6,
+                                        backgroundColor: Colors.white24,
+                                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    '${(_hudValue * 100).round()}%',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-                if (showingOcr && displayAsset.width != null && displayAsset.height != null)
+                if (showingOcr &&
+                    displayAsset.width != null &&
+                    displayAsset.height != null &&
+                    displayAsset.width! > 0 &&
+                    displayAsset.height! > 0)
                   Positioned.fill(
                     child: OcrOverlay(
                       asset: displayAsset,

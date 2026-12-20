@@ -1,14 +1,17 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:async/async.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/colors.dart';
+import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/extensions/duration_extensions.dart';
 import 'package:immich_mobile/models/cast/cast_manager_state.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/cast.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/widgets/asset_viewer/animated_play_pause.dart';
 
 class VideoControls extends ConsumerStatefulWidget {
@@ -79,18 +82,25 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
 
   @override
   Widget build(BuildContext context) {
-    final cast = ref.watch(castProvider);
-    final isCasting = cast.isCasting;
+    final isCasting = ref.watch(castProvider.select((c) => c.isCasting));
+    final castState = isCasting ? ref.watch(castProvider.select((c) => c.castState)) : CastState.idle;
 
     final (position, duration) = isCasting
         ? ref.watch(castProvider.select((c) => (c.currentTime, c.duration)))
         : ref.watch(_provider.select((v) => (v.position, v.duration)));
 
     final videoStatus = ref.watch(_provider.select((v) => v.status));
+    final playbackSpeed = ref.watch(_provider.select((v) => v.playbackSpeed));
+    final isMuted = ref.watch(_provider.select((v) => v.isMuted));
+    final skipSeconds = ref.watch(appConfigProvider.select((c) => c.viewer.skipSeconds));
     final isPlaying = isCasting
-        ? cast.castState == CastState.playing
+        ? castState == CastState.playing
         : videoStatus == VideoPlaybackStatus.playing || videoStatus == VideoPlaybackStatus.buffering;
     final isFinished = !isCasting && videoStatus == VideoPlaybackStatus.completed;
+
+    final speedLabel = playbackSpeed == playbackSpeed.roundToDouble()
+        ? '${playbackSpeed.toStringAsFixed(0)}x'
+        : '${playbackSpeed}x';
 
     ref.listen(assetViewerProvider.select((v) => v.showingControls), (prev, showing) {
       if (showing && prev != showing) {
@@ -101,6 +111,8 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
 
     final notifier = ref.watch(_provider.notifier);
     final isLoaded = duration != Duration.zero;
+    final maxDuration = max(duration.inMicroseconds.toDouble(), 1.0);
+    final sliderValue = position.inMicroseconds.toDouble().clamp(0.0, maxDuration);
 
     return Padding(
       padding: const EdgeInsets.only(left: 16, right: 16, bottom: 12),
@@ -111,7 +123,7 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
             children: [
               IconButton(
                 iconSize: 32,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(10),
                 constraints: const BoxConstraints(),
                 icon: isFinished
                     ? const Icon(Icons.replay, color: Colors.white, shadows: VideoControls._controlShadows)
@@ -122,6 +134,98 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                       ),
                 onPressed: () => _toggle(isCasting),
               ),
+              if (!isCasting) ...[
+                IconButton(
+                  iconSize: 22,
+                  padding: const EdgeInsets.all(8),
+                  constraints: const BoxConstraints(),
+                  icon: Icon(
+                    isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    color: Colors.white,
+                    shadows: VideoControls._controlShadows,
+                  ),
+                  onPressed: () {
+                    _hideTimer.reset();
+                    unawaited(notifier.toggleMute());
+                  },
+                ),
+                const SizedBox(width: 4),
+                PopupMenuButton<double>(
+                  initialValue: playbackSpeed,
+                  padding: EdgeInsets.zero,
+                  onOpened: _hideTimer.reset,
+                  onSelected: (speed) {
+                    _hideTimer.reset();
+                    unawaited(notifier.setPlaybackSpeed(speed));
+                  },
+                  itemBuilder: (context) => const [0.5, 1.0, 1.25, 1.5, 2.0]
+                      .map(
+                        (speed) => PopupMenuItem<double>(
+                          value: speed,
+                          child: Text(
+                            speed == speed.roundToDouble() ? '${speed.toStringAsFixed(0)}.0x' : '${speed}x',
+                            style: TextStyle(fontWeight: playbackSpeed == speed ? FontWeight.bold : FontWeight.normal),
+                          ),
+                        ),
+                      )
+                      .toList(growable: false),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.3), width: 0.8),
+                    ),
+                    child: Text(
+                      speedLabel,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                PopupMenuButton<int>(
+                  initialValue: skipSeconds,
+                  padding: EdgeInsets.zero,
+                  onOpened: _hideTimer.reset,
+                  onSelected: (seconds) {
+                    _hideTimer.reset();
+                    unawaited(ref.read(settingsProvider).write(SettingsKey.viewerSkipSeconds, seconds));
+                  },
+                  itemBuilder: (context) => const [5, 10, 15, 30]
+                      .map(
+                        (seconds) => PopupMenuItem<int>(
+                          value: seconds,
+                          child: Text(
+                            '±${seconds}s',
+                            style: TextStyle(fontWeight: skipSeconds == seconds ? FontWeight.bold : FontWeight.normal),
+                          ),
+                        ),
+                      )
+                      .toList(growable: false),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.3), width: 0.8),
+                    ),
+                    child: Text(
+                      '±${skipSeconds}s',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               const Spacer(),
               IgnorePointer(
                 child: Text(
@@ -138,16 +242,27 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
             ],
           ),
           Slider(
-            value: min(position.inMicroseconds.toDouble(), duration.inMicroseconds.toDouble()),
+            value: sliderValue,
             min: 0,
-            max: max(duration.inMicroseconds.toDouble(), 1),
+            max: maxDuration,
             thumbColor: Colors.white,
             activeColor: Colors.white,
             inactiveColor: whiteOpacity75,
             padding: EdgeInsets.zero,
-            onChangeStart: (_) => notifier.hold(),
-            onChangeEnd: (_) => notifier.release(),
-            onChanged: isLoaded ? (value) => _onSeek(isCasting, value) : null,
+            onChangeStart: (_) {
+              _hideTimer.reset();
+              notifier.hold();
+            },
+            onChangeEnd: (_) {
+              _hideTimer.reset();
+              notifier.release();
+            },
+            onChanged: isLoaded
+                ? (value) {
+                    _hideTimer.reset();
+                    _onSeek(isCasting, value);
+                  }
+                : null,
           ),
         ],
       ),

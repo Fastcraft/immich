@@ -24,18 +24,23 @@ class ImageWrapper extends StatefulWidget {
     required this.scaleStateCycle,
     required this.onTapUp,
     required this.onTapDown,
+    this.onDoubleTap,
+    this.onDoubleTapDown,
     required this.onDragStart,
     required this.onDragEnd,
     required this.onDragUpdate,
     required this.onDragCancel,
     required this.onScaleEnd,
     required this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
     required this.outerSize,
     required this.gestureDetectorBehavior,
     required this.tightMode,
     required this.filterQuality,
     required this.disableGestures,
     this.disableScaleGestures,
+    this.enableDoubleTapZoom = true,
     required this.errorBuilder,
     required this.enablePanAlways,
     required this.index,
@@ -59,18 +64,23 @@ class ImageWrapper extends StatefulWidget {
   final ScaleStateCycle? scaleStateCycle;
   final PhotoViewImageTapUpCallback? onTapUp;
   final PhotoViewImageTapDownCallback? onTapDown;
+  final VoidCallback? onDoubleTap;
+  final GestureTapDownCallback? onDoubleTapDown;
   final PhotoViewImageDragStartCallback? onDragStart;
   final PhotoViewImageDragEndCallback? onDragEnd;
   final PhotoViewImageDragUpdateCallback? onDragUpdate;
   final VoidCallback? onDragCancel;
   final PhotoViewImageScaleEndCallback? onScaleEnd;
   final PhotoViewImageLongPressStartCallback? onLongPressStart;
+  final GestureLongPressEndCallback? onLongPressEnd;
+  final VoidCallback? onLongPressCancel;
   final Size outerSize;
   final HitTestBehavior? gestureDetectorBehavior;
   final bool? tightMode;
   final FilterQuality? filterQuality;
   final bool? disableGestures;
   final bool? disableScaleGestures;
+  final bool enableDoubleTapZoom;
   final bool? enablePanAlways;
   final int index;
 
@@ -231,17 +241,22 @@ class _ImageWrapperState extends State<ImageWrapper> {
       scaleBoundaries: scaleBoundaries,
       onTapUp: widget.onTapUp,
       onTapDown: widget.onTapDown,
+      onDoubleTap: widget.onDoubleTap,
+      onDoubleTapDown: widget.onDoubleTapDown,
       onDragStart: widget.onDragStart,
       onDragEnd: widget.onDragEnd,
       onDragUpdate: widget.onDragUpdate,
       onDragCancel: widget.onDragCancel,
       onScaleEnd: widget.onScaleEnd,
       onLongPressStart: widget.onLongPressStart,
+      onLongPressEnd: widget.onLongPressEnd,
+      onLongPressCancel: widget.onLongPressCancel,
       gestureDetectorBehavior: widget.gestureDetectorBehavior,
       tightMode: widget.tightMode ?? false,
       filterQuality: widget.filterQuality ?? FilterQuality.none,
       disableGestures: widget.disableGestures ?? false,
       disableScaleGestures: widget.disableScaleGestures ?? false,
+      enableDoubleTapZoom: widget.enableDoubleTapZoom,
       enablePanAlways: widget.enablePanAlways ?? false,
     );
   }
@@ -280,18 +295,23 @@ class CustomChildWrapper extends StatelessWidget {
     required this.scaleStateCycle,
     this.onTapUp,
     this.onTapDown,
+    this.onDoubleTap,
+    this.onDoubleTapDown,
     this.onDragStart,
     this.onDragEnd,
     this.onDragUpdate,
     this.onDragCancel,
     this.onScaleEnd,
     this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
     required this.outerSize,
     this.gestureDetectorBehavior,
     required this.tightMode,
     required this.filterQuality,
     required this.disableGestures,
     this.disableScaleGestures,
+    this.enableDoubleTapZoom = true,
     required this.enablePanAlways,
   });
 
@@ -313,18 +333,23 @@ class CustomChildWrapper extends StatelessWidget {
   final ScaleStateCycle? scaleStateCycle;
   final PhotoViewImageTapUpCallback? onTapUp;
   final PhotoViewImageTapDownCallback? onTapDown;
+  final VoidCallback? onDoubleTap;
+  final GestureTapDownCallback? onDoubleTapDown;
   final PhotoViewImageDragStartCallback? onDragStart;
   final PhotoViewImageDragEndCallback? onDragEnd;
   final PhotoViewImageDragUpdateCallback? onDragUpdate;
   final VoidCallback? onDragCancel;
   final PhotoViewImageScaleEndCallback? onScaleEnd;
   final PhotoViewImageLongPressStartCallback? onLongPressStart;
+  final GestureLongPressEndCallback? onLongPressEnd;
+  final VoidCallback? onLongPressCancel;
   final Size outerSize;
   final HitTestBehavior? gestureDetectorBehavior;
   final bool? tightMode;
   final FilterQuality? filterQuality;
   final bool? disableScaleGestures;
   final bool? disableGestures;
+  final bool enableDoubleTapZoom;
   final bool? enablePanAlways;
 
   @override
@@ -349,17 +374,22 @@ class CustomChildWrapper extends StatelessWidget {
       scaleBoundaries: scaleBoundaries,
       onTapUp: onTapUp,
       onTapDown: onTapDown,
+      onDoubleTap: onDoubleTap,
+      onDoubleTapDown: onDoubleTapDown,
       onDragStart: onDragStart,
       onDragEnd: onDragEnd,
       onDragUpdate: onDragUpdate,
       onDragCancel: onDragCancel,
       onScaleEnd: onScaleEnd,
       onLongPressStart: onLongPressStart,
+      onLongPressEnd: onLongPressEnd,
+      onLongPressCancel: onLongPressCancel,
       gestureDetectorBehavior: gestureDetectorBehavior,
       tightMode: tightMode ?? false,
       filterQuality: filterQuality ?? FilterQuality.none,
       disableGestures: disableGestures ?? false,
       disableScaleGestures: disableScaleGestures ?? false,
+      enableDoubleTapZoom: enableDoubleTapZoom,
       enablePanAlways: enablePanAlways ?? false,
     );
   }

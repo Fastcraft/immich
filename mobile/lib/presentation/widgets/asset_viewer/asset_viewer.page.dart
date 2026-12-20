@@ -95,7 +95,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
   KeepAliveLink? _stackChildrenKeepAlive;
 
   void _onTapNavigate(int direction) {
-    final page = _pageController.page?.toInt();
+    final page = _pageController.page?.round();
     if (page == null) {
       return;
     }
@@ -178,7 +178,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
     _currentPage = index;
 
     final asset = await ref.read(timelineServiceProvider).getAssetAsync(index);
-    if (asset == null) {
+    if (asset == null || _currentPage != index) {
       return;
     }
 
@@ -321,9 +321,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
                     controller: _pageController,
                     physics: isZoomed
                         ? const NeverScrollableScrollPhysics()
-                        : CurrentPlatform.isIOS
-                        ? const FastScrollPhysics()
-                        : const FastClampingScrollPhysics(),
+                        : const FastScrollPhysics(),
                     itemCount: _totalAssets,
                     itemBuilder: (context, index) =>
                         AssetPage(index: index, heroOffset: _heroOffset, onTapNavigate: _onTapNavigate),

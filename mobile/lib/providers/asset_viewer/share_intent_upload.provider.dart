@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/models/upload/share_intent_attachment.model.dart';
+import 'package:immich_mobile/providers/api.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
+import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/share_intent_service.dart';
 import 'package:path/path.dart' as p;
@@ -13,6 +15,7 @@ final shareIntentUploadProvider = StateNotifierProvider<ShareIntentUploadStateNo
     ref.watch(appRouterProvider),
     ref.read(foregroundUploadServiceProvider),
     ref.read(shareIntentServiceProvider),
+    ref.read(apiServiceProvider),
   ),
 );
 
@@ -20,8 +23,14 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
   final AppRouter router;
   final ForegroundUploadService _foregroundUploadService;
   final ShareIntentService _shareIntentService;
+  final ApiService _apiService;
 
-  ShareIntentUploadStateNotifier(this.router, this._foregroundUploadService, this._shareIntentService) : super([]);
+  ShareIntentUploadStateNotifier(
+    this.router,
+    this._foregroundUploadService,
+    this._shareIntentService,
+    this._apiService,
+  ) : super([]);
 
   void init() {
     _shareIntentService.onSharedMedia = onSharedMedia;
@@ -29,10 +38,17 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
   }
 
   void onSharedMedia(List<ShareIntentAttachment> attachments) {
+    if (attachments.isEmpty) {
+      return;
+    }
     router.removeWhere((route) => route.name == "ShareIntentRoute");
     clearAttachments();
     addAttachments(attachments);
-    unawaited(router.push(ShareIntentRoute(attachments: attachments)));
+    if (router.current.name == SplashScreenRoute.name) {
+      unawaited(router.replaceAll([const TabShellRoute(), ShareIntentRoute(attachments: attachments)]));
+    } else {
+      unawaited(router.push(ShareIntentRoute(attachments: attachments)));
+    }
   }
 
   void addAttachments(List<ShareIntentAttachment> attachments) {
@@ -57,11 +73,22 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
     state = [];
   }
 
-  Future<void> uploadAll(List<File> files) async {
-    for (final file in files) {
-      final fileId = p.hash(file.path).toString();
-      _updateStatus(fileId, UploadStatus.running);
+  Future<List<String>> uploadAll(List<File> files) async {
+    final List<String> uploadedRemoteAssetIds = [];
+    final runningIds = <int>{for (final file in files) p.hash(file.path)};
+    if (runningIds.isNotEmpty) {
+      state = [
+        for (final attachment in state)
+          if (runningIds.contains(attachment.id))
+            attachment.copyWith(status: UploadStatus.running)
+          else
+            attachment,
+      ];
     }
+
+    try {
+      await _apiService.updateHeaders();
+    } catch (_) {}
 
     await _foregroundUploadService.uploadShareIntent(
       files,
@@ -69,31 +96,53 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
         final progress = totalBytes > 0 ? bytes / totalBytes : 0.0;
         _updateProgress(fileId, progress);
       },
-      onSuccess: (fileId, _) {
+      onSuccess: (fileId, remoteAssetId) {
+        uploadedRemoteAssetIds.add(remoteAssetId);
         _updateStatus(fileId, UploadStatus.complete, progress: 1.0);
       },
       onError: (fileId, _) {
         _updateStatus(fileId, UploadStatus.failed);
       },
     );
+
+    return uploadedRemoteAssetIds;
   }
 
   void _updateStatus(String fileId, UploadStatus status, {double? progress}) {
-    final id = int.parse(fileId);
-    state = [
-      for (final attachment in state)
-        if (attachment.id == id)
-          attachment.copyWith(status: status, uploadProgress: progress ?? attachment.uploadProgress)
-        else
-          attachment,
-    ];
+    final id = int.tryParse(fileId);
+    if (id == null) {
+      return;
+    }
+    final index = state.indexWhere((a) => a.id == id);
+    if (index == -1) {
+      return;
+    }
+    final current = state[index];
+    final nextProgress = progress ?? current.uploadProgress;
+    if (current.status == status && current.uploadProgress == nextProgress) {
+      return;
+    }
+    final next = List<ShareIntentAttachment>.of(state, growable: false);
+    next[index] = current.copyWith(status: status, uploadProgress: nextProgress);
+    state = next;
   }
 
   void _updateProgress(String fileId, double progress) {
-    final id = int.parse(fileId);
-    state = [
-      for (final attachment in state)
-        if (attachment.id == id) attachment.copyWith(uploadProgress: progress) else attachment,
-    ];
+    final id = int.tryParse(fileId);
+    if (id == null) {
+      return;
+    }
+    final index = state.indexWhere((a) => a.id == id);
+    if (index == -1) {
+      return;
+    }
+    final current = state[index];
+    // Throttle UI state updates to >= 1% steps to avoid rebuilding on every network packet
+    if ((progress - current.uploadProgress).abs() < 0.01 && progress < 1.0) {
+      return;
+    }
+    final next = List<ShareIntentAttachment>.of(state, growable: false);
+    next[index] = current.copyWith(uploadProgress: progress);
+    state = next;
   }
 }

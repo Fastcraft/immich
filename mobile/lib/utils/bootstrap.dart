@@ -75,6 +75,7 @@ abstract final class Bootstrap {
       settingsRepository: settingsRepo,
       storeService: StoreService.I,
       shouldBuffer: shouldBufferLogs,
+      truncateOnInit: shouldBufferLogs,
     );
 
     if (loggerDatabaseWasRecreated) {

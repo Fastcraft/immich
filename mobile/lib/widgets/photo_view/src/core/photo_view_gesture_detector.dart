@@ -17,6 +17,9 @@ class PhotoViewGestureDetector extends StatelessWidget {
     this.onDragUpdate,
     this.onDragCancel,
     this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
+    this.onDoubleTapDown,
     this.child,
     this.onTapUp,
     this.onTapDown,
@@ -25,6 +28,7 @@ class PhotoViewGestureDetector extends StatelessWidget {
   });
 
   final GestureDoubleTapCallback? onDoubleTap;
+  final GestureTapDownCallback? onDoubleTapDown;
   final HitCornersDetector? hitDetector;
 
   final GestureScaleStartCallback? onScaleStart;
@@ -40,6 +44,8 @@ class PhotoViewGestureDetector extends StatelessWidget {
   final GestureTapDownCallback? onTapDown;
 
   final GestureLongPressStartCallback? onLongPressStart;
+  final GestureLongPressEndCallback? onLongPressEnd;
+  final VoidCallback? onLongPressCancel;
 
   final Widget? child;
 
@@ -80,12 +86,16 @@ class PhotoViewGestureDetector extends StatelessWidget {
       );
     }
 
-    gestures[DoubleTapGestureRecognizer] = GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
-      () => DoubleTapGestureRecognizer(debugOwner: this),
-      (DoubleTapGestureRecognizer instance) {
-        instance.onDoubleTap = onDoubleTap;
-      },
-    );
+    if (onDoubleTap != null || onDoubleTapDown != null) {
+      gestures[DoubleTapGestureRecognizer] = GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+        () => DoubleTapGestureRecognizer(debugOwner: this),
+        (DoubleTapGestureRecognizer instance) {
+          instance
+            ..onDoubleTap = onDoubleTap
+            ..onDoubleTapDown = onDoubleTapDown;
+        },
+      );
+    }
 
     gestures[PhotoViewGestureRecognizer] = GestureRecognizerFactoryWithHandlers<PhotoViewGestureRecognizer>(
       () => PhotoViewGestureRecognizer(
@@ -104,12 +114,17 @@ class PhotoViewGestureDetector extends StatelessWidget {
       },
     );
 
-    gestures[LongPressGestureRecognizer] = GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-      () => LongPressGestureRecognizer(debugOwner: this),
-      (LongPressGestureRecognizer instance) {
-        instance.onLongPressStart = onLongPressStart;
-      },
-    );
+    if (onLongPressStart != null || onLongPressEnd != null || onLongPressCancel != null) {
+      gestures[LongPressGestureRecognizer] = GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+        () => LongPressGestureRecognizer(debugOwner: this),
+        (LongPressGestureRecognizer instance) {
+          instance
+            ..onLongPressStart = onLongPressStart
+            ..onLongPressEnd = onLongPressEnd
+            ..onLongPressCancel = onLongPressCancel;
+        },
+      );
+    }
 
     return RawGestureDetector(behavior: behavior, gestures: gestures, child: child);
   }

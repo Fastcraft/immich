@@ -164,9 +164,21 @@ class ForegroundUploadService {
     if (files.isEmpty) {
       return;
     }
+    const largeFileThresholdBytes = 100 * 1024 * 1024;
+    var hasLargeFile = false;
+    for (final file in files) {
+      try {
+        if (await file.length() >= largeFileThresholdBytes) {
+          hasLargeFile = true;
+          break;
+        }
+      } catch (_) {}
+    }
     await _executeWithWorkerPool<File>(
       items: files,
       cancelToken: cancelToken,
+      concurrentWorkers: hasLargeFile ? 1 : 3,
+      clearCacheBeforeStart: false,
       processItem: (file) async {
         final fileId = p.hash(file.path).toString();
 
@@ -179,9 +191,16 @@ class ForegroundUploadService {
 
         if (result.isSuccess) {
           onSuccess?.call(fileId, result.remoteAssetId!);
-        } else if (!result.isCancelled && result.errorMessage != null) {
+          // Clean up temporary copy if the file was cached from an external content stream
+          if (file.path.contains('${Platform.pathSeparator}share_intent_cache${Platform.pathSeparator}') ||
+              file.path.contains('/share_intent_cache/')) {
+            try {
+              await file.delete();
+            } catch (_) {}
+          }
+        } else if (!result.isCancelled) {
           _logger.warning("Error(${result.statusCode}) uploading $fileId", result.error ?? result.errorMessage);
-          onError?.call(fileId, result.errorMessage!);
+          onError?.call(fileId, result.errorMessage ?? 'Upload failed');
         }
       },
     );
@@ -204,8 +223,11 @@ class ForegroundUploadService {
     required Future<void> Function(T item) processItem,
     bool Function(T item)? shouldSkip,
     int concurrentWorkers = 3,
+    bool clearCacheBeforeStart = true,
   }) async {
-    await _storageRepository.clearCache();
+    if (clearCacheBeforeStart) {
+      await _storageRepository.clearCache();
+    }
     shouldAbortUpload = false;
 
     int currentIndex = 0;
@@ -331,6 +353,7 @@ class ForegroundUploadService {
         'fileModifiedAt': asset.updatedAt.toUtc().toIso8601String(),
         'isFavorite': asset.isFavorite.toString(),
         'duration': (asset.durationMs ?? 0).toString(),
+        'filename': originalFileName,
       };
 
       // Upload live photo video first if available
@@ -438,15 +461,19 @@ class ForegroundUploadService {
     try {
       // ignore: avoid_slow_async_io
       final stats = await file.stat();
-      final fileCreatedAt = stats.changed;
-      final fileModifiedAt = stats.modified;
-      final filename = p.basename(file.path);
+      final fileModifiedAt = stats.modified.year > 1970 ? stats.modified : DateTime.now();
+      final fileCreatedAt = stats.changed.year > 1970 ? stats.changed : fileModifiedAt;
+      var filename = p.basename(file.path);
+      if (p.extension(filename).isEmpty) {
+        filename = '$filename.mp4';
+      }
 
       final fields = {
         'fileCreatedAt': fileCreatedAt.toUtc().toIso8601String(),
         'fileModifiedAt': fileModifiedAt.toUtc().toIso8601String(),
         'isFavorite': 'false',
         'duration': '0',
+        'filename': filename,
       };
 
       return await _uploadRepository.uploadFile(

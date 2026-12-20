@@ -13,6 +13,7 @@ class AssetPreloader {
   final bool Function() mounted;
 
   Timer? _timer;
+  int _generation = 0;
   ImageStream? _prevStream;
   ImageStream? _nextStream;
   final _thumbnailStreams = <ImageStream>[];
@@ -22,16 +23,17 @@ class AssetPreloader {
   /// Preloads adjacent images with the current thumbnail size.
   void preload(int index, Size size, {Size? thumbnailSize}) {
     unawaited(timelineService.preloadAssets(index));
+    final generation = ++_generation;
     _timer?.cancel();
-    _timer = Timer(Durations.medium4, () async {
-      if (!mounted()) {
+    _timer = Timer(Durations.short4, () async {
+      if (!mounted() || generation != _generation) {
         return;
       }
       final (prev, next) = await (
         timelineService.getAssetAsync(index - 1),
         timelineService.getAssetAsync(index + 1),
       ).wait;
-      if (!mounted()) {
+      if (!mounted() || generation != _generation) {
         return;
       }
       _prevStream?.removeListener(_dummyListener);
@@ -67,6 +69,7 @@ class AssetPreloader {
   }
 
   void dispose() {
+    _generation++;
     _timer?.cancel();
     _prevStream?.removeListener(_dummyListener);
     _nextStream?.removeListener(_dummyListener);

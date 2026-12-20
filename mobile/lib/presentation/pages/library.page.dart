@@ -61,9 +61,41 @@ class _ActionButtonGrid extends ConsumerWidget {
                 ),
                 const SizedBox(width: 8),
                 _ActionButton(
+                  icon: Icons.history_rounded,
+                  onTap: () => context.pushRoute(const RecentlyAddedFavoritesRoute()),
+                  label: '${context.t.favorites} (${context.t.recently_added})',
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _ActionButton(
+                  icon: Icons.schedule_outlined,
+                  onTap: () => context.pushRoute(const RecentlyAddedRoute()),
+                  label: context.t.recently_added,
+                ),
+                const SizedBox(width: 8),
+                _ActionButton(
                   icon: Icons.archive_outlined,
                   onTap: () => context.pushRoute(const ArchiveRoute()),
                   label: context.t.archived,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _ActionButton(
+                  icon: Icons.photo_library_outlined,
+                  onTap: () => context.pushRoute(const NotInAlbumRoute()),
+                  label: context.t.not_in_any_album,
+                ),
+                const SizedBox(width: 8),
+                _ActionButton(
+                  icon: Icons.videocam_outlined,
+                  onTap: () => context.pushRoute(const VideoRoute()),
+                  label: context.t.videos,
                 ),
               ],
             ),
@@ -75,14 +107,17 @@ class _ActionButtonGrid extends ConsumerWidget {
                   onTap: () => context.pushRoute(const SharedLinkRoute()),
                   label: context.t.shared_links,
                 ),
-                isTrashEnable ? const SizedBox(width: 8) : const SizedBox.shrink(),
-                isTrashEnable
-                    ? _ActionButton(
-                        icon: Icons.delete_outline_rounded,
-                        onTap: () => context.pushRoute(const TrashRoute()),
-                        label: context.t.trash,
-                      )
-                    : const SizedBox.shrink(),
+                if (isTrashEnable) ...[
+                  const SizedBox(width: 8),
+                  _ActionButton(
+                    icon: Icons.delete_outline_rounded,
+                    onTap: () => context.pushRoute(const TrashRoute()),
+                    label: context.t.trash,
+                  ),
+                ] else ...[
+                  const SizedBox(width: 8),
+                  const Spacer(),
+                ],
               ],
             ),
           ],
@@ -106,11 +141,16 @@ class _ActionButton extends StatelessWidget {
         onPressed: onTap,
         label: Padding(
           padding: const EdgeInsets.only(left: 4.0),
-          child: Text(label, style: TextStyle(color: context.colorScheme.onSurface, fontSize: 15)),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: context.colorScheme.onSurface, fontSize: 13.5),
+          ),
         ),
         style: FilledButton.styleFrom(
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           backgroundColor: context.colorScheme.surfaceContainerLow,
           alignment: Alignment.centerLeft,
           shape: RoundedRectangleBorder(
@@ -374,7 +414,7 @@ class _MemoriesCollectionCard extends ConsumerWidget {
                       crossAxisSpacing: 8,
                       mainAxisSpacing: 8,
                       physics: const NeverScrollableScrollPhysics(),
-                      children: memories.take(4).map((memory) {
+                      children: memories.where((memory) => memory.assets.isNotEmpty).take(4).map((memory) {
                         return ClipRRect(
                           borderRadius: const BorderRadius.all(Radius.circular(10)),
                           child: Thumbnail.remote(

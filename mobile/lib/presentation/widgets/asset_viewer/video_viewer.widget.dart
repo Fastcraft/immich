@@ -48,7 +48,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   late final Future<VideoSource?> videoSource;
   Timer? _loadTimer;
   bool _isVideoReady = false;
-  bool _shouldPlayOnForeground = true;
+  bool _shouldPlayOnForeground = false;
 
   VideoPlayerNotifier get _notifier => ref.read(videoPlayerProvider(widget.asset.id).notifier);
 
@@ -74,6 +74,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     }
 
     // Prevent unnecessary loading when swiping between assets.
+    _loadTimer?.cancel();
     _loadTimer = Timer(const Duration(milliseconds: 200), _loadVideo);
   }
 
@@ -82,6 +83,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     WidgetsBinding.instance.removeObserver(this);
     _loadTimer?.cancel();
     _removeListeners();
+    _controller = null;
     super.dispose();
   }
 
@@ -89,11 +91,16 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
     switch (state) {
       case AppLifecycleState.resumed:
-        if (_shouldPlayOnForeground) {
+        if (mounted && widget.isCurrent && _shouldPlayOnForeground) {
+          _shouldPlayOnForeground = false;
           await _notifier.play();
         }
       case AppLifecycleState.paused:
-        _shouldPlayOnForeground = await _controller?.isPlaying() ?? true;
+        if (!mounted || !widget.isCurrent) {
+          _shouldPlayOnForeground = false;
+          return;
+        }
+        _shouldPlayOnForeground = await _controller?.isPlaying() ?? false;
         if (_shouldPlayOnForeground && mounted) {
           await _notifier.pause();
         }
@@ -230,6 +237,24 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
 
     setState(() => _isVideoReady = true);
 
+    if (!widget.asset.isMotionPhoto) {
+      await _notifier.restoreSavedPositionIfAny();
+      if (!mounted || !widget.isCurrent) {
+        return;
+      }
+      final playerState = ref.read(videoPlayerProvider(widget.asset.id));
+      if (playerState.playbackSpeed != 1.0) {
+        await _notifier.setPlaybackSpeed(playerState.playbackSpeed, temporary: true);
+      }
+      if (playerState.isMuted) {
+        await _notifier.setVolume(0.0);
+      }
+    }
+
+    if (!mounted || !widget.isCurrent) {
+      return;
+    }
+
     if (ref.read(assetViewerProvider).showingDetails) {
       return;
     }
@@ -280,7 +305,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     }
 
     final source = await videoSource;
-    if (source == null || !mounted) {
+    if (source == null || !mounted || _controller != nc) {
       return;
     }
 
@@ -288,9 +313,19 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     final loopVideo = widget.loopOverride ?? ref.read(appConfigProvider).viewer.loopVideo;
     final localNotifier = _notifier;
 
-    await localNotifier.load(source);
-    await localNotifier.setLoop(!widget.asset.isMotionPhoto && loopVideo);
-    await localNotifier.setVolume(1);
+    try {
+      await localNotifier.load(source);
+      if (!mounted || _controller != nc) {
+        return;
+      }
+      await localNotifier.setLoop(!widget.asset.isMotionPhoto && loopVideo);
+      if (!mounted || _controller != nc) {
+        return;
+      }
+      await localNotifier.setVolume(1);
+    } catch (e) {
+      _log.warning('Error during _loadVideo: $e');
+    }
   }
 
   void _initController(NativeVideoPlayerController nc) {

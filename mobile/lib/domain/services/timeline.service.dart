@@ -36,6 +36,7 @@ enum TimelineOrigin {
   albumActivities,
   folder,
   recentlyAdded,
+  notInAlbum,
 }
 
 class TimelineFactory {
@@ -52,6 +53,8 @@ class TimelineFactory {
 
   TimelineService main(List<String> timelineUsers) => TimelineService(_timelineRepository.main(timelineUsers, groupBy));
 
+  TimelineService localAll() => TimelineService(_timelineRepository.localAll(groupBy));
+
   TimelineService localAlbum({required String albumId}) =>
       TimelineService(_timelineRepository.localAlbum(albumId, groupBy));
 
@@ -60,9 +63,11 @@ class TimelineFactory {
 
   TimelineService remoteAssets(String userId) => TimelineService(_timelineRepository.remote(userId, groupBy));
 
-  TimelineService recentlyAdded(String userId) => TimelineService(_timelineRepository.recentlyAdded(userId, groupBy));
+  TimelineService recentlyAdded(String userId, {AssetType? typeFilter}) =>
+      TimelineService(_timelineRepository.recentlyAdded(userId, groupBy, typeFilter: typeFilter));
 
-  TimelineService favorite(String userId) => TimelineService(_timelineRepository.favorite(userId, groupBy));
+  TimelineService favorite(String userId, {SortAssetsBy sortBy = SortAssetsBy.taken}) =>
+      TimelineService(_timelineRepository.favorite(userId, groupBy, sortBy: sortBy));
 
   TimelineService trash(String userId) => TimelineService(_timelineRepository.trash(userId, groupBy));
 
@@ -70,7 +75,14 @@ class TimelineFactory {
 
   TimelineService lockedFolder(String userId) => TimelineService(_timelineRepository.locked(userId, groupBy));
 
-  TimelineService video(String userId) => TimelineService(_timelineRepository.video(userId, groupBy));
+  TimelineService video(String userId, {SortAssetsBy sortBy = SortAssetsBy.taken}) =>
+      TimelineService(_timelineRepository.video(userId, groupBy, sortBy: sortBy));
+
+  TimelineService notInAlbum(
+    String userId, {
+    AssetType? typeFilter,
+    SortAssetsBy sortBy = SortAssetsBy.uploaded,
+  }) => TimelineService(_timelineRepository.notInAlbum(userId, groupBy, typeFilter: typeFilter, sortBy: sortBy));
 
   TimelineService place(String place) => TimelineService(_timelineRepository.place(place, groupBy));
 
@@ -104,6 +116,7 @@ class TimelineService {
   StreamSubscription? _bucketSubscription;
 
   int _totalAssets = 0;
+  bool _disposed = false;
   int get totalAssets => _totalAssets;
 
   TimelineService(TimelineQuery query)
@@ -113,6 +126,10 @@ class TimelineService {
     _bucketSubscription = _bucketSource().listen((buckets) {
       unawaited(
         _mutex.run(() async {
+          if (_disposed) {
+            return;
+          }
+
           final totalAssets = buckets.fold<int>(0, (acc, bucket) => acc + bucket.assetCount);
 
           if (totalAssets == 0) {
@@ -130,7 +147,11 @@ class TimelineService {
               offset = _bufferOffset;
               count = math.min(_buffer.length, totalAssets - _bufferOffset);
             }
-            _buffer = await _assetSource(offset, count);
+            final loadedBuffer = await _assetSource(offset, count);
+            if (_disposed) {
+              return;
+            }
+            _buffer = loadedBuffer;
             _bufferOffset = offset;
           }
 
@@ -149,6 +170,10 @@ class TimelineService {
   Future<List<BaseAsset>> _loadAssets(int index, int count) async {
     if (hasRange(index, count)) {
       return getAssets(index, count);
+    }
+
+    if (_totalAssets == 0 || index < 0 || count <= 0) {
+      return const <BaseAsset>[];
     }
 
     // if the requested offset is greater than the cached offset, the user scrolls forward "down"
@@ -182,11 +207,18 @@ class TimelineService {
       index + count <= _totalAssets;
 
   List<BaseAsset> getAssets(int index, int count) {
-    if (!hasRange(index, count)) {
-      throw RangeError('TimelineService::getAssets Index out of range');
+    if (index < 0 || count <= 0 || _buffer.isEmpty) {
+      return const <BaseAsset>[];
     }
     final int start = index - _bufferOffset;
-    return _buffer.slice(start, start + count);
+    if (start < 0 || start >= _buffer.length) {
+      return const <BaseAsset>[];
+    }
+    final int end = math.min(_buffer.length, start + count);
+    if (start >= end) {
+      return const <BaseAsset>[];
+    }
+    return _buffer.slice(start, end);
   }
 
   // Preload assets around the given index for asset viewer
@@ -241,6 +273,7 @@ class TimelineService {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await _bucketSubscription?.cancel();
     _bucketSubscription = null;
     _buffer = [];

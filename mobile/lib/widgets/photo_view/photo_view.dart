@@ -254,18 +254,23 @@ class PhotoView extends StatefulWidget {
     this.scaleStateCycle,
     this.onTapUp,
     this.onTapDown,
+    this.onDoubleTap,
+    this.onDoubleTapDown,
     this.onDragStart,
     this.onDragEnd,
     this.onDragUpdate,
     this.onDragCancel,
     this.onScaleEnd,
     this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
     this.customSize,
     this.gestureDetectorBehavior,
     this.tightMode,
     this.filterQuality,
     this.disableGestures,
     this.disableScaleGestures,
+    this.enableDoubleTapZoom = true,
     this.errorBuilder,
     this.enablePanAlways,
   }) : child = null,
@@ -297,18 +302,23 @@ class PhotoView extends StatefulWidget {
     this.scaleStateCycle,
     this.onTapUp,
     this.onTapDown,
+    this.onDoubleTap,
+    this.onDoubleTapDown,
     this.onDragStart,
     this.onDragEnd,
     this.onDragUpdate,
     this.onDragCancel,
     this.onScaleEnd,
     this.onLongPressStart,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
     this.customSize,
     this.gestureDetectorBehavior,
     this.tightMode,
     this.filterQuality,
     this.disableScaleGestures,
     this.disableGestures,
+    this.enableDoubleTapZoom = true,
     this.enablePanAlways,
   }) : semanticLabel = null,
        errorBuilder = null,
@@ -407,6 +417,12 @@ class PhotoView extends StatefulWidget {
   /// location.
   final PhotoViewImageTapDownCallback? onTapDown;
 
+  /// A callback when user double taps the photoview region.
+  final VoidCallback? onDoubleTap;
+
+  /// A callback when a pointer that might cause a double tap contacts the screen.
+  final GestureTapDownCallback? onDoubleTapDown;
+
   /// A pointer that might cause a tap has contacted the screen at a particular
   /// location.
   final PhotoViewImageDragStartCallback? onDragStart;
@@ -429,6 +445,15 @@ class PhotoView extends StatefulWidget {
   /// A pointer that might cause a tap has contacted the screen at a particular
   /// location.
   final PhotoViewImageLongPressStartCallback? onLongPressStart;
+
+  /// A callback when a long-press gesture has ended.
+  final GestureLongPressEndCallback? onLongPressEnd;
+
+  /// A callback when a long-press gesture has been canceled.
+  final VoidCallback? onLongPressCancel;
+
+  /// Whether double tap to zoom is enabled.
+  final bool enableDoubleTapZoom;
 
   /// [HitTestBehavior] to be passed to the internal gesture detector.
   final HitTestBehavior? gestureDetectorBehavior;
@@ -566,18 +591,23 @@ class _PhotoViewState extends State<PhotoView> with AutomaticKeepAliveClientMixi
                 scaleStateCycle: widget.scaleStateCycle,
                 onTapUp: widget.onTapUp,
                 onTapDown: widget.onTapDown,
+                onDoubleTap: widget.onDoubleTap,
+                onDoubleTapDown: widget.onDoubleTapDown,
                 onDragStart: widget.onDragStart,
                 onDragEnd: widget.onDragEnd,
                 onDragUpdate: widget.onDragUpdate,
                 onDragCancel: widget.onDragCancel,
                 onScaleEnd: widget.onScaleEnd,
                 onLongPressStart: widget.onLongPressStart,
+                onLongPressEnd: widget.onLongPressEnd,
+                onLongPressCancel: widget.onLongPressCancel,
                 outerSize: computedOuterSize,
                 gestureDetectorBehavior: widget.gestureDetectorBehavior,
                 tightMode: widget.tightMode,
                 filterQuality: widget.filterQuality,
                 disableGestures: widget.disableGestures,
                 disableScaleGestures: widget.disableScaleGestures,
+                enableDoubleTapZoom: widget.enableDoubleTapZoom,
                 enablePanAlways: widget.enablePanAlways,
                 child: widget.child,
               )
@@ -599,18 +629,23 @@ class _PhotoViewState extends State<PhotoView> with AutomaticKeepAliveClientMixi
                 scaleStateCycle: widget.scaleStateCycle,
                 onTapUp: widget.onTapUp,
                 onTapDown: widget.onTapDown,
+                onDoubleTap: widget.onDoubleTap,
+                onDoubleTapDown: widget.onDoubleTapDown,
                 onDragStart: widget.onDragStart,
                 onDragEnd: widget.onDragEnd,
                 onDragUpdate: widget.onDragUpdate,
                 onDragCancel: widget.onDragCancel,
                 onScaleEnd: widget.onScaleEnd,
                 onLongPressStart: widget.onLongPressStart,
+                onLongPressEnd: widget.onLongPressEnd,
+                onLongPressCancel: widget.onLongPressCancel,
                 outerSize: computedOuterSize,
                 gestureDetectorBehavior: widget.gestureDetectorBehavior,
                 tightMode: widget.tightMode,
                 filterQuality: widget.filterQuality,
                 disableGestures: widget.disableGestures,
                 disableScaleGestures: widget.disableScaleGestures,
+                enableDoubleTapZoom: widget.enableDoubleTapZoom,
                 errorBuilder: widget.errorBuilder,
                 enablePanAlways: widget.enablePanAlways,
                 index: widget.index,
