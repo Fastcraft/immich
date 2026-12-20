@@ -10,7 +10,6 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/extensions/duration_extensions.dart';
 import 'package:immich_mobile/models/cast/cast_manager_state.dart';
-import 'package:immich_mobile/presentation/pages/edit/edit_video.page.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/cast.provider.dart';
@@ -122,32 +121,6 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
         SnackBar(
           content: Text(message),
           duration: const Duration(seconds: 3),
-        ),
-      );
-    }
-  }
-
-  Future<void> _openVideoEditor() async {
-    final asset = widget.asset;
-    if (_isCapturing || asset == null) {
-      return;
-    }
-
-    _hideTimer.reset();
-    await ref.read(_provider.notifier).pause();
-    if (!mounted) {
-      return;
-    }
-
-    final saved = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(builder: (_) => EditVideoPage(asset: asset)),
-    );
-
-    if (saved == true && mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('編集した動画を Immich に保存しました'),
-          duration: Duration(seconds: 3),
         ),
       );
     }
@@ -317,19 +290,6 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                             shadows: VideoControls._controlShadows,
                           ),
                     onPressed: _isCapturing ? null : _captureFrame,
-                  ),
-                  const SizedBox(width: 2),
-                  IconButton(
-                    iconSize: 22,
-                    padding: const EdgeInsets.all(6),
-                    constraints: const BoxConstraints(),
-                    tooltip: '動画を編集（カット・回転）',
-                    icon: const Icon(
-                      Icons.content_cut_rounded,
-                      color: Colors.white,
-                      shadows: VideoControls._controlShadows,
-                    ),
-                    onPressed: _isCapturing ? null : _openVideoEditor,
                   ),
                 ],
               ],

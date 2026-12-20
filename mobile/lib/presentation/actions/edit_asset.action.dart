@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:collection/collection.dart';
@@ -9,8 +10,10 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/asset_edit.model.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
+import 'package:immich_mobile/presentation/pages/edit/edit_video.page.dart';
 import 'package:immich_mobile/presentation/pages/edit/editor.provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/image_provider.dart';
+import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/websocket.provider.dart';
@@ -19,7 +22,7 @@ import 'package:immich_mobile/utils/error_handler.dart';
 
 final _stateProvider = Provider.family.autoDispose<RemoteAsset?, ActionSource>((ref, source) {
   final assets = ref.watch(ownedAssetsActionProvider(source));
-  return assets.where((asset) => asset.isEditable).singleOrNull;
+  return assets.where((asset) => asset.isEditable || (Platform.isAndroid && asset.isVideo)).singleOrNull;
 }, dependencies: [ownedAssetsActionProvider]);
 
 class EditAssetAction extends AssetActionBuilder {
@@ -37,6 +40,17 @@ class EditAssetAction extends AssetActionBuilder {
   Future<void> _edit(BuildContext context, WidgetRef ref) async {
     final asset = ref.read(_stateProvider(source));
     if (asset == null) {
+      return;
+    }
+
+    if (asset.isVideo) {
+      await ref.read(videoPlayerProvider(asset.id).notifier).pause();
+      if (!context.mounted) {
+        return;
+      }
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(builder: (_) => EditVideoPage(asset: asset)),
+      );
       return;
     }
 

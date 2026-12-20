@@ -2,6 +2,7 @@ package app.alextran.immich
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -61,8 +62,6 @@ class VideoEditorPreviewView(
   private var trimEndMs = -1L
   private var readyReported = false
   private var isDisposed = false
-  private var lastAppliedW = -1
-  private var lastAppliedH = -1
 
   private val positionRunnable = object : Runnable {
     override fun run() {
@@ -82,7 +81,13 @@ class VideoEditorPreviewView(
   }
 
   init {
-    container.addView(textureView, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
+    container.addView(
+      textureView,
+      FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT,
+      ),
+    )
     container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
       applyLayoutAndTransform()
     }
@@ -186,20 +191,21 @@ class VideoEditorPreviewView(
       min(containerW / videoHeight, containerH / videoWidth)
     }
 
-    val tw = (videoWidth * scale).toInt().coerceAtLeast(1)
-    val th = (videoHeight * scale).toInt().coerceAtLeast(1)
+    val tw = (videoWidth * scale).coerceAtLeast(1f)
+    val th = (videoHeight * scale).coerceAtLeast(1f)
+    val cx = containerW / 2f
+    val cy = containerH / 2f
 
-    if (tw != lastAppliedW || th != lastAppliedH) {
-      lastAppliedW = tw
-      lastAppliedH = th
-      textureView.layoutParams = FrameLayout.LayoutParams(tw, th, Gravity.CENTER)
+    val matrix = Matrix()
+    val sx = (tw / containerW) * (if (flipHorizontal) -1f else 1f)
+    val sy = (th / containerH) * (if (flipVertical) -1f else 1f)
+    matrix.postScale(sx, sy, cx, cy)
+    if (normalizedRot != 0) {
+      matrix.postRotate(normalizedRot.toFloat(), cx, cy)
     }
 
-    textureView.pivotX = tw / 2f
-    textureView.pivotY = th / 2f
-    textureView.rotation = normalizedRot.toFloat()
-    textureView.scaleX = if (flipHorizontal) -1f else 1f
-    textureView.scaleY = if (flipVertical) -1f else 1f
+    textureView.setTransform(matrix)
+    textureView.invalidate()
   }
 
   override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
