@@ -133,6 +133,13 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
     _stackChildrenKeepAlive?.close();
 
     unawaited(restoreEdgeToEdge());
+    if (CurrentPlatform.isAndroid) {
+      unawaited(
+        const MethodChannel('app.alextran.immich/viewer_controls')
+            .invokeMethod('setBrightness', {'value': -1.0})
+            .catchError((_) {}),
+      );
+    }
 
     super.dispose();
   }

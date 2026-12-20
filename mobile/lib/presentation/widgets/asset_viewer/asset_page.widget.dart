@@ -79,7 +79,9 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
   _DragIntent? _hudType;
   double _hudValue = 0.5;
-  bool _didAdjustBrightness = false;
+  bool _gestureInitialized = false;
+  double _pendingGestureDelta = 0.0;
+  double? _lastSentGestureValue;
   Timer? _hudHideTimer;
 
   BaseAsset? _asset;
@@ -137,9 +139,6 @@ class _AssetPageState extends ConsumerState<AssetPage> {
   @override
   void dispose() {
     _hudHideTimer?.cancel();
-    if (_didAdjustBrightness && Platform.isAndroid) {
-      unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': -1.0}).catchError((_) {}));
-    }
     _feedbackController.onActiveChanged = null;
     final ffAssetId = _fastForwardingAssetId ?? _asset?.id;
     if (_isFastForwarding && ffAssetId != null) {
@@ -214,10 +213,16 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       final width = context.width;
       if (dx < width * 0.25) {
         _dragIntent = _DragIntent.brightness;
+        _gestureInitialized = false;
+        _pendingGestureDelta = 0.0;
+        _lastSentGestureValue = null;
         _hudHideTimer?.cancel();
         unawaited(_initGestureControl(_DragIntent.brightness));
       } else if (dx > width * 0.75) {
         _dragIntent = _DragIntent.volume;
+        _gestureInitialized = false;
+        _pendingGestureDelta = 0.0;
+        _lastSentGestureValue = null;
         _hudHideTimer?.cancel();
         unawaited(_initGestureControl(_DragIntent.volume));
       }
@@ -229,12 +234,40 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       final method = intent == _DragIntent.brightness ? 'getBrightness' : 'getVolume';
       final result = await _viewerControlsChannel.invokeMethod<num>(method);
       if (mounted && _dragIntent == intent && result != null) {
+        final minVal = intent == _DragIntent.brightness ? 0.01 : 0.0;
+        final baseValue = result.toDouble().clamp(minVal, 1.0);
+        final initial = (baseValue + _pendingGestureDelta).clamp(minVal, 1.0);
+        _gestureInitialized = true;
+        _pendingGestureDelta = 0.0;
         setState(() {
           _hudType = intent;
-          _hudValue = result.toDouble().clamp(intent == _DragIntent.brightness ? 0.01 : 0.0, 1.0);
+          _hudValue = initial;
         });
+        if (initial != baseValue) {
+          _sendGestureValue(intent, initial);
+        }
       }
     } catch (_) {}
+  }
+
+  void _sendGestureValue(_DragIntent intent, double value) {
+    final threshold = intent == _DragIntent.brightness ? 0.01 : 0.02;
+    final last = _lastSentGestureValue;
+    if (last != null && (value - last).abs() < threshold && value > 0.02 && value < 0.99) {
+      return;
+    }
+    _lastSentGestureValue = value;
+    if (intent == _DragIntent.brightness) {
+      unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': value}).catchError((_) {}));
+    } else {
+      unawaited(_viewerControlsChannel.invokeMethod('setVolume', {'value': value}).catchError((_) {}));
+      final asset = _asset;
+      if (value > 0.05 && asset != null && asset.isVideo) {
+        if (ref.read(videoPlayerProvider(asset.id)).isMuted) {
+          unawaited(ref.read(videoPlayerProvider(asset.id).notifier).toggleMute());
+        }
+      }
+    }
   }
 
   void _startProxyDrag() {
@@ -273,6 +306,10 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       case _DragIntent.brightness:
       case _DragIntent.volume:
         final delta = -details.delta.dy / (context.height * 0.45);
+        if (!_gestureInitialized) {
+          _pendingGestureDelta += delta;
+          return;
+        }
         final minVal = _dragIntent == _DragIntent.brightness ? 0.01 : 0.0;
         final nextValue = (_hudValue + delta).clamp(minVal, 1.0);
         final activeIntent = _dragIntent;
@@ -280,12 +317,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
           _hudType = activeIntent;
           _hudValue = nextValue;
         });
-        if (activeIntent == _DragIntent.brightness) {
-          _didAdjustBrightness = true;
-          unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': nextValue}).catchError((_) {}));
-        } else {
-          unawaited(_viewerControlsChannel.invokeMethod('setVolume', {'value': nextValue}).catchError((_) {}));
-        }
+        _sendGestureValue(activeIntent, nextValue);
     }
   }
 
@@ -332,6 +364,9 @@ class _AssetPageState extends ConsumerState<AssetPage> {
         );
       case _DragIntent.brightness:
       case _DragIntent.volume:
+        _gestureInitialized = false;
+        _pendingGestureDelta = 0.0;
+        _lastSentGestureValue = null;
         _hudHideTimer?.cancel();
         _hudHideTimer = Timer(const Duration(milliseconds: 700), () {
           if (mounted) {
@@ -503,6 +538,10 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
   void _onVideoLongPressStart(BaseAsset asset) {
     if (_showingDetails || _dragStart != null) {
+      return;
+    }
+    final status = ref.read(videoPlayerProvider(asset.id)).status;
+    if (status != VideoPlaybackStatus.playing && status != VideoPlaybackStatus.buffering) {
       return;
     }
     _fastForwardingAssetId = asset.id;
