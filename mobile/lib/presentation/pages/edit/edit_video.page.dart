@@ -1,17 +1,24 @@
 import 'dart:async';
+import 'dart:math';
 
+import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
-import 'package:immich_mobile/extensions/platform_extensions.dart';
+import 'package:immich_mobile/extensions/build_context_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
+import 'package:immich_mobile/providers/theme.provider.dart';
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/video_editor.service.dart';
-import 'package:native_video_player/native_video_player.dart';
+import 'package:immich_mobile/theme/theme_data.dart';
+import 'package:immich_mobile/widgets/common/immich_toast.dart';
+import 'package:immich_ui/immich_ui.dart';
 
 class EditVideoPage extends ConsumerStatefulWidget {
   final BaseAsset asset;
@@ -25,7 +32,9 @@ class EditVideoPage extends ConsumerStatefulWidget {
 class _EditVideoPageState extends ConsumerState<EditVideoPage> {
   static const int _minTrimMs = 500;
 
-  NativeVideoPlayerController? _controller;
+  Map<String, dynamic>? _creationParams;
+  MethodChannel? _previewChannel;
+  bool _isSourceResolving = true;
   bool _isReady = false;
   bool _isPlaying = false;
   String? _loadError;
@@ -34,14 +43,19 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
   int _positionMs = 0;
   int _startMs = 0;
   int _endMs = 0;
-  int _quarterTurns = 0; // clockwise 90° increments: 0, 1, 2, 3
+  int _rotationDegrees = 0; // clockwise: 0, 90, 180, 270
+  bool _flipHorizontal = false;
+  bool _flipVertical = false;
 
   bool _isExporting = false;
   VideoEditPhase _exportPhase = VideoEditPhase.downloading;
   double _exportProgress = 0.0;
 
   bool get _hasChanges =>
-      _durationMs > 0 && (_startMs > 0 || _endMs < _durationMs || _quarterTurns != 0);
+      _rotationDegrees != 0 ||
+      _flipHorizontal ||
+      _flipVertical ||
+      (_durationMs > 0 && (_startMs > 0 || _endMs < _durationMs));
 
   @override
   void initState() {
@@ -51,164 +65,217 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
       _durationMs = initialDuration;
       _endMs = initialDuration;
     }
+    unawaited(_resolveCreationParams());
   }
 
   @override
   void dispose() {
-    _removeListeners();
-    _controller = null;
+    _previewChannel?.setMethodCallHandler(null);
+    _previewChannel = null;
     super.dispose();
   }
 
-  void _removeListeners() {
-    _controller?.onPlaybackPositionChanged.removeListener(_onPositionChanged);
-    _controller?.onPlaybackStatusChanged.removeListener(_onStatusChanged);
-    _controller?.onPlaybackReady.removeListener(_onReady);
-    _controller?.onPlaybackEnded.removeListener(_onEnded);
-  }
-
-  Future<VideoSource?> _createSource() async {
-    final asset = widget.asset;
-    if (asset.hasLocal) {
-      final localId = asset is LocalAsset ? asset.id : (asset as RemoteAsset).localId;
-      if (localId != null) {
-        final localAsset = await ref.read(assetServiceProvider).getLocalAsset(localId);
-        if (localAsset != null) {
-          final file = await ref.read(storageRepositoryProvider).getFileForAsset(localAsset.id);
-          // ignore: avoid_slow_async_io
-          if (file != null && await file.exists()) {
-            return VideoSource.init(
-              path: CurrentPlatform.isAndroid ? file.uri.toString() : file.path,
-              type: VideoSourceType.file,
-            );
+  Future<void> _resolveCreationParams() async {
+    try {
+      final asset = widget.asset;
+      if (asset.hasLocal) {
+        final localId = asset is LocalAsset ? asset.id : (asset as RemoteAsset).localId;
+        if (localId != null) {
+          final localAsset = await ref.read(assetServiceProvider).getLocalAsset(localId);
+          if (localAsset != null) {
+            final file = await ref.read(storageRepositoryProvider).getFileForAsset(localAsset.id);
+            // ignore: avoid_slow_async_io
+            if (file != null && await file.exists()) {
+              if (!mounted) return;
+              setState(() {
+                _creationParams = {
+                  'source': file.path,
+                  'isNetwork': false,
+                  'headers': const <String, String>{},
+                };
+                _isSourceResolving = false;
+              });
+              return;
+            }
           }
         }
       }
-    }
 
-    if (asset is! RemoteAsset) {
-      return null;
-    }
-
-    final serverEndpoint = Store.tryGet(StoreKey.serverEndpoint);
-    if (serverEndpoint == null || serverEndpoint.isEmpty) {
-      return null;
-    }
-
-    final isOriginalVideo = ref.read(appConfigProvider).viewer.loadOriginalVideo;
-    final postfixUrl = isOriginalVideo ? 'original' : 'video/playback';
-    final assetId = asset.livePhotoVideoId ?? asset.id;
-    final videoUrl = '$serverEndpoint/assets/$assetId/$postfixUrl';
-
-    return VideoSource.init(
-      path: videoUrl,
-      type: VideoSourceType.network,
-      headers: ApiService.getRequestHeaders(),
-    );
-  }
-
-  Future<void> _initController(NativeVideoPlayerController controller) async {
-    if (_controller != null || !mounted) {
-      return;
-    }
-    _controller = controller;
-    controller.onPlaybackPositionChanged.addListener(_onPositionChanged);
-    controller.onPlaybackStatusChanged.addListener(_onStatusChanged);
-    controller.onPlaybackReady.addListener(_onReady);
-    controller.onPlaybackEnded.addListener(_onEnded);
-
-    try {
-      final source = await _createSource();
-      if (!mounted || _controller != controller) {
+      if (asset is! RemoteAsset) {
+        if (!mounted) return;
+        setState(() {
+          _loadError = '動画ソースを読み込めませんでした';
+          _isSourceResolving = false;
+        });
         return;
       }
-      if (source == null) {
-        setState(() => _loadError = '動画ソースを読み込めませんでした');
+
+      final serverEndpoint = Store.tryGet(StoreKey.serverEndpoint);
+      if (serverEndpoint == null || serverEndpoint.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _loadError = 'サーバー接続情報が見つかりません';
+          _isSourceResolving = false;
+        });
         return;
       }
-      await controller.loadVideoSource(source);
+
+      final isOriginalVideo = ref.read(appConfigProvider).viewer.loadOriginalVideo;
+      final postfixUrl = isOriginalVideo ? 'original' : 'video/playback';
+      final assetId = asset.livePhotoVideoId ?? asset.id;
+      final videoUrl = '$serverEndpoint/assets/$assetId/$postfixUrl';
+
+      if (!mounted) return;
+      setState(() {
+        _creationParams = {
+          'source': videoUrl,
+          'isNetwork': true,
+          'headers': ApiService.getRequestHeaders(),
+        };
+        _isSourceResolving = false;
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() => _loadError = '動画の読み込みに失敗しました: $e');
-      }
+      if (!mounted) return;
+      setState(() {
+        _loadError = '動画の読み込みに失敗しました: $e';
+        _isSourceResolving = false;
+      });
     }
   }
 
-  void _onReady() {
-    if (!mounted) {
-      return;
-    }
-    final duration = _controller?.videoInfo?.duration ?? 0;
-    setState(() {
-      _isReady = true;
-      if (duration > 0) {
-        final wasUninitialized = _durationMs <= 0 || _endMs >= _durationMs;
-        _durationMs = duration;
-        if (wasUninitialized) {
-          _endMs = duration;
-        } else {
-          _endMs = _endMs.clamp(_minTrimMs, duration);
-        }
-        _startMs = _startMs.clamp(0, (_endMs - _minTrimMs).clamp(0, duration));
+  void _onPreviewCreated(int viewId) {
+    final channel = MethodChannel('app.alextran.immich/video_editor_preview_$viewId');
+    _previewChannel = channel;
+    channel.setMethodCallHandler((call) async {
+      if (!mounted) return;
+      final args = call.arguments as Map<dynamic, dynamic>?;
+      switch (call.method) {
+        case 'onReady':
+          final duration = (args?['durationMs'] as num?)?.toInt() ?? 0;
+          setState(() {
+            _isReady = true;
+            if (duration > 0) {
+              final wasUninitialized = _durationMs <= 0 || _endMs >= _durationMs;
+              _durationMs = duration;
+              if (wasUninitialized) {
+                _endMs = duration;
+              } else {
+                _endMs = _endMs.clamp(_minTrimMs, duration);
+              }
+              _startMs = _startMs.clamp(0, (_endMs - _minTrimMs).clamp(0, duration));
+            }
+          });
+          unawaited(_syncTrimRange());
+          unawaited(_syncPreviewTransform());
+        case 'onPosition':
+          final pos = (args?['positionMs'] as num?)?.toInt() ?? 0;
+          setState(() => _positionMs = pos);
+        case 'onPlayingChanged':
+          final playing = (args?['isPlaying'] as bool?) ?? false;
+          setState(() => _isPlaying = playing);
+        case 'onError':
+          final msg = (args?['message'] as String?) ?? '再生エラー';
+          setState(() => _loadError = msg);
       }
     });
   }
 
-  void _onStatusChanged() {
-    if (!mounted) {
-      return;
-    }
-    final status = _controller?.playbackInfo?.status;
-    setState(() {
-      _isPlaying = status == PlaybackStatus.playing;
-    });
+  Future<void> _syncPreviewTransform() async {
+    try {
+      await _previewChannel?.invokeMethod('setTransform', {
+        'rotationDegrees': _rotationDegrees,
+        'flipHorizontal': _flipHorizontal,
+        'flipVertical': _flipVertical,
+      });
+    } catch (_) {}
   }
 
-  void _onPositionChanged() {
-    if (!mounted) {
-      return;
-    }
-    final pos = _controller?.playbackInfo?.position ?? 0;
-    if (_isPlaying && _endMs > _startMs && pos >= _endMs) {
-      unawaited(_controller?.seekTo(_startMs));
-      return;
-    }
-    setState(() => _positionMs = pos);
+  Future<void> _syncTrimRange() async {
+    try {
+      await _previewChannel?.invokeMethod('setTrimRange', {
+        'startMs': _startMs,
+        'endMs': _endMs,
+      });
+    } catch (_) {}
   }
 
-  void _onEnded() {
-    if (!mounted) {
-      return;
-    }
-    unawaited(_controller?.seekTo(_startMs));
-    setState(() => _isPlaying = false);
+  Future<void> _seekPreview(int positionMs) async {
+    try {
+      await _previewChannel?.invokeMethod('seekTo', {'positionMs': positionMs});
+    } catch (_) {}
+  }
+
+  Future<void> _pausePreview() async {
+    try {
+      await _previewChannel?.invokeMethod('pause');
+    } catch (_) {}
   }
 
   Future<void> _togglePlay() async {
-    final c = _controller;
-    if (c == null || !_isReady) {
+    if (!_isReady || _previewChannel == null || _isExporting) {
       return;
     }
-    if (_isPlaying) {
-      await c.pause();
-    } else {
-      if (_positionMs < _startMs || _positionMs >= _endMs - 100) {
-        await c.seekTo(_startMs);
+    try {
+      if (_isPlaying) {
+        await _previewChannel?.invokeMethod('pause');
+      } else {
+        if (_positionMs < _startMs || (_endMs > _startMs && _positionMs >= _endMs - 100)) {
+          await _seekPreview(_startMs);
+        }
+        await _previewChannel?.invokeMethod('play');
       }
-      await c.play();
-    }
+    } catch (_) {}
   }
 
-  void _rotateLeft() {
-    setState(() => _quarterTurns = (_quarterTurns + 3) % 4);
+  void _rotateCCW() {
+    setState(() {
+      _rotationDegrees = (_rotationDegrees - 90 + 360) % 360;
+    });
+    unawaited(_syncPreviewTransform());
   }
 
-  void _rotateRight() {
-    setState(() => _quarterTurns = (_quarterTurns + 1) % 4);
+  void _rotateCW() {
+    setState(() {
+      _rotationDegrees = (_rotationDegrees + 90) % 360;
+    });
+    unawaited(_syncPreviewTransform());
   }
 
-  void _resetRotation() {
-    setState(() => _quarterTurns = 0);
+  void _flipHorizontally() {
+    setState(() {
+      if (_rotationDegrees % 180 != 0) {
+        // When rotated 90 or 270 degrees, flipping horizontally is equivalent to flipping vertically
+        _flipVertical = !_flipVertical;
+      } else {
+        _flipHorizontal = !_flipHorizontal;
+      }
+    });
+    unawaited(_syncPreviewTransform());
+  }
+
+  void _flipVertically() {
+    setState(() {
+      if (_rotationDegrees % 180 != 0) {
+        // When rotated 90 or 270 degrees, flipping vertically is equivalent to flipping horizontally
+        _flipHorizontal = !_flipHorizontal;
+      } else {
+        _flipVertical = !_flipVertical;
+      }
+    });
+    unawaited(_syncPreviewTransform());
+  }
+
+  void _resetAll() {
+    setState(() {
+      _rotationDegrees = 0;
+      _flipHorizontal = false;
+      _flipVertical = false;
+      _startMs = 0;
+      _endMs = _durationMs;
+    });
+    unawaited(_syncPreviewTransform());
+    unawaited(_syncTrimRange());
+    unawaited(_seekPreview(0));
   }
 
   void _adjustStart(int deltaMs) {
@@ -218,7 +285,8 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
     final maxStart = (_endMs - _minTrimMs).clamp(0, _durationMs);
     final next = (_startMs + deltaMs).clamp(0, maxStart);
     setState(() => _startMs = next);
-    unawaited(_controller?.seekTo(next));
+    unawaited(_syncTrimRange());
+    unawaited(_seekPreview(next));
   }
 
   void _adjustEnd(int deltaMs) {
@@ -228,7 +296,28 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
     final minEnd = (_startMs + _minTrimMs).clamp(0, _durationMs);
     final next = (_endMs + deltaMs).clamp(minEnd, _durationMs);
     setState(() => _endMs = next);
-    unawaited(_controller?.seekTo(next));
+    unawaited(_syncTrimRange());
+    unawaited(_seekPreview(next));
+  }
+
+  Future<bool?> _showDiscardChangesDialog() {
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.t.editor_discard_edits_title),
+        content: Text(context.t.editor_discard_edits_prompt),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            style: ButtonStyle(
+              foregroundColor: WidgetStateProperty.all(context.themeData.colorScheme.onSurfaceVariant),
+            ),
+            child: Text(context.t.cancel),
+          ),
+          TextButton(onPressed: () => Navigator.of(context).pop(true), child: Text(context.t.confirm)),
+        ],
+      ),
+    );
   }
 
   Future<void> _onExport() async {
@@ -236,7 +325,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
       return;
     }
 
-    await _controller?.pause();
+    await _pausePreview();
     if (!mounted) {
       return;
     }
@@ -251,7 +340,9 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
       asset: widget.asset,
       startMs: _startMs,
       endMs: _endMs,
-      rotationDegrees: _quarterTurns * 90,
+      rotationDegrees: _rotationDegrees,
+      flipHorizontal: _flipHorizontal,
+      flipVertical: _flipVertical,
       onProgress: (p) {
         if (mounted) {
           setState(() {
@@ -273,15 +364,15 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
     }
 
     if (result.success) {
+      ImmichToast.show(context: context, msg: context.t.success, toastType: ToastType.success);
       Navigator.of(context).pop(true);
       return;
     }
 
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text('保存に失敗しました: ${result.errorMessage ?? ''}'),
-        duration: const Duration(seconds: 4),
-      ),
+    ImmichToast.show(
+      context: context,
+      msg: '${context.t.error_title}: ${result.errorMessage ?? ''}',
+      toastType: ToastType.error,
     );
   }
 
@@ -310,283 +401,368 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> {
 
   @override
   Widget build(BuildContext context) {
+    final darkScheme = ref.watch(immichThemeProvider).dark;
     final trimDurationMs = (_endMs - _startMs).clamp(0, _durationMs);
     final maxSlider = _durationMs > _minTrimMs ? _durationMs.toDouble() : _minTrimMs.toDouble();
     final startSlider = _startMs.toDouble().clamp(0.0, maxSlider);
     final endSlider = _endMs.toDouble().clamp(startSlider, maxSlider);
 
     return PopScope(
-      canPop: !_isExporting,
+      canPop: !_hasChanges && !_isExporting,
       onPopInvokedWithResult: (didPop, _) async {
-        if (!didPop && _isExporting) {
+        if (didPop) {
+          return;
+        }
+        if (_isExporting) {
           await _cancelExport();
+          return;
+        }
+        final shouldDiscard = await _showDiscardChangesDialog() ?? false;
+        if (shouldDiscard && context.mounted) {
+          Navigator.of(context).pop(false);
         }
       },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          title: const Text('動画を編集'),
-          leading: IconButton(
-            icon: const Icon(Icons.close_rounded),
-            onPressed: _isExporting ? _cancelExport : () => Navigator.of(context).pop(false),
-          ),
-          actions: [
-            TextButton(
-              onPressed: (_hasChanges && !_isExporting && _durationMs > 0) ? _onExport : null,
-              child: Text(
-                '保存',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: (_hasChanges && !_isExporting && _durationMs > 0)
-                      ? Colors.lightBlueAccent
-                      : Colors.white38,
-                ),
+      child: Theme(
+        data: getThemeData(colorScheme: darkScheme, locale: context.locale),
+        child: Builder(
+          builder: (context) => Scaffold(
+            appBar: AppBar(
+              backgroundColor: Colors.black,
+              title: Text(context.t.edit),
+              leading: ImmichCloseButton(
+                onPressed: _isExporting ? _cancelExport : () => Navigator.of(context).maybePop(),
               ),
-            ),
-            const SizedBox(width: 4),
-          ],
-        ),
-        body: Stack(
-          children: [
-            Column(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    onTap: _togglePlay,
-                    behavior: HitTestBehavior.opaque,
-                    child: Center(
-                      child: _loadError != null
-                          ? Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                _loadError!,
-                                style: const TextStyle(color: Colors.white70),
-                                textAlign: TextAlign.center,
-                              ),
-                            )
-                          : Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                RotatedBox(
-                                  quarterTurns: _quarterTurns,
-                                  child: NativeVideoPlayerView(onViewReady: _initController),
-                                ),
-                                if (!_isReady)
-                                  const CircularProgressIndicator(color: Colors.white)
-                                else if (!_isPlaying)
-                                  Container(
-                                    padding: const EdgeInsets.all(14),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.45),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 42),
-                                  ),
-                              ],
-                            ),
-                    ),
-                  ),
-                ),
-                Container(
-                  color: const Color(0xFF141414),
-                  child: SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Rotation controls
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              IconButton(
-                                onPressed: _isExporting ? null : _rotateLeft,
-                                icon: const Icon(Icons.rotate_left_rounded, color: Colors.white),
-                                tooltip: '左に90°回転',
-                              ),
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: Colors.white12,
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: Text(
-                                  '${_quarterTurns * 90}°',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              IconButton(
-                                onPressed: _isExporting ? null : _rotateRight,
-                                icon: const Icon(Icons.rotate_right_rounded, color: Colors.white),
-                                tooltip: '右に90°回転',
-                              ),
-                              if (_quarterTurns != 0) ...[
-                                const SizedBox(width: 4),
-                                TextButton(
-                                  onPressed: _isExporting ? null : _resetRotation,
-                                  child: const Text('リセット', style: TextStyle(color: Colors.white70)),
-                                ),
-                              ],
-                            ],
-                          ),
-                          const Divider(color: Colors.white12, height: 18),
-                          // Trim time summary
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                '開始 ${_formatMs(_startMs)}',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 13,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              Text(
-                                '長さ ${_formatMs(trimDurationMs)}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              Text(
-                                '終了 ${_formatMs(_endMs)}',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 13,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ],
-                          ),
-                          RangeSlider(
-                            values: RangeValues(startSlider, endSlider),
-                            min: 0.0,
-                            max: maxSlider,
-                            activeColor: Colors.lightBlueAccent,
-                            inactiveColor: Colors.white24,
-                            onChanged: (_durationMs > _minTrimMs && !_isExporting)
-                                ? (values) {
-                                    final newStart = values.start.round();
-                                    final newEnd = values.end.round();
-                                    if (newEnd - newStart < _minTrimMs) {
-                                      return;
-                                    }
-                                    final movedStart = newStart != _startMs;
-                                    setState(() {
-                                      _startMs = newStart;
-                                      _endMs = newEnd;
-                                    });
-                                    if (_isPlaying) {
-                                      unawaited(_controller?.pause());
-                                    }
-                                    unawaited(_controller?.seekTo(movedStart ? newStart : newEnd));
-                                  }
-                                : null,
-                          ),
-                          // Fine-tune +/- 1s buttons
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _FineTuneChip(
-                                    label: '-1s',
-                                    onTap: _durationMs > 0 ? () => _adjustStart(-1000) : null,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  _FineTuneChip(
-                                    label: '+1s',
-                                    onTap: _durationMs > 0 ? () => _adjustStart(1000) : null,
-                                  ),
-                                ],
-                              ),
-                              const Text(
-                                '元の日時を引き継いで新規保存',
-                                style: TextStyle(color: Colors.white54, fontSize: 11),
-                              ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _FineTuneChip(
-                                    label: '-1s',
-                                    onTap: _durationMs > 0 ? () => _adjustEnd(-1000) : null,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  _FineTuneChip(
-                                    label: '+1s',
-                                    onTap: _durationMs > 0 ? () => _adjustEnd(1000) : null,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ],
+              actions: [
+                _isExporting
+                    ? const Padding(
+                        padding: EdgeInsets.all(8.0),
+                        child: SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                      )
+                    : ImmichIconButton(
+                        icon: Icons.done_rounded,
+                        color: ImmichColor.primary,
+                        variant: ImmichVariant.ghost,
+                        disabled: !_hasChanges || _durationMs <= 0,
+                        onPressed: _onExport,
                       ),
-                    ),
-                  ),
-                ),
               ],
             ),
-            if (_isExporting)
-              Positioned.fill(
-                child: ColoredBox(
-                  color: Colors.black.withValues(alpha: 0.72),
-                  child: Center(
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 32),
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1F1F1F),
-                        borderRadius: BorderRadius.circular(16),
+            backgroundColor: Colors.black,
+            body: Stack(
+              children: [
+                SafeArea(
+                  bottom: false,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Center(
+                            child: _loadError != null
+                                ? Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Text(
+                                      _loadError!,
+                                      style: const TextStyle(color: Colors.white70),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  )
+                                : _isSourceResolving || _creationParams == null
+                                    ? const CircularProgressIndicator(color: Colors.white)
+                                    : Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          AndroidView(
+                                            viewType: 'app.alextran.immich/video_editor_preview',
+                                            creationParams: _creationParams,
+                                            creationParamsCodec: const StandardMessageCodec(),
+                                            onPlatformViewCreated: _onPreviewCreated,
+                                          ),
+                                          Positioned.fill(
+                                            child: GestureDetector(
+                                              behavior: HitTestBehavior.translucent,
+                                              onTap: _togglePlay,
+                                            ),
+                                          ),
+                                          if (!_isReady)
+                                            const IgnorePointer(
+                                              child: CircularProgressIndicator(color: Colors.white),
+                                            )
+                                          else if (!_isPlaying)
+                                            IgnorePointer(
+                                              child: Container(
+                                                padding: const EdgeInsets.all(14),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.black.withValues(alpha: 0.45),
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: const Icon(
+                                                  Icons.play_arrow_rounded,
+                                                  color: Colors.white,
+                                                  size: 42,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                          ),
+                        ),
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _phaseLabel(_exportPhase),
-                            style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 16),
-                          LinearProgressIndicator(
-                            value: _exportProgress > 0 ? _exportProgress : null,
-                            color: Colors.lightBlueAccent,
-                            backgroundColor: Colors.white24,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            '${(_exportProgress * 100).round()}%',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 13,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeInOut,
+                        alignment: Alignment.bottomCenter,
+                        clipBehavior: Clip.none,
+                        child: Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: darkScheme.surface,
+                            borderRadius: const BorderRadius.only(
+                              topLeft: Radius.circular(20),
+                              topRight: Radius.circular(20),
                             ),
                           ),
-                          const SizedBox(height: 14),
-                          TextButton(
-                            onPressed: _cancelExport,
-                            child: const Text('キャンセル', style: TextStyle(color: Colors.white70)),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(left: 20, right: 20, top: 20, bottom: 10),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        ImmichIconButton(
+                                          icon: Icons.rotate_left,
+                                          variant: ImmichVariant.ghost,
+                                          color: ImmichColor.secondary,
+                                          disabled: _isExporting,
+                                          onPressed: _rotateCCW,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        ImmichIconButton(
+                                          icon: Icons.rotate_right,
+                                          variant: ImmichVariant.ghost,
+                                          color: ImmichColor.secondary,
+                                          disabled: _isExporting,
+                                          onPressed: _rotateCW,
+                                        ),
+                                      ],
+                                    ),
+                                    Row(
+                                      children: [
+                                        ImmichIconButton(
+                                          icon: Icons.flip,
+                                          variant: ImmichVariant.ghost,
+                                          color: ImmichColor.secondary,
+                                          disabled: _isExporting,
+                                          onPressed: _flipHorizontally,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Transform.rotate(
+                                          angle: pi / 2,
+                                          child: ImmichIconButton(
+                                            icon: Icons.flip,
+                                            variant: ImmichVariant.ghost,
+                                            color: ImmichColor.secondary,
+                                            disabled: _isExporting,
+                                            onPressed: _flipVertically,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 20),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          '開始 ${_formatMs(_startMs)}',
+                                          style: TextStyle(
+                                            color: darkScheme.onSurfaceVariant,
+                                            fontSize: 12,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                        Text(
+                                          '長さ ${_formatMs(trimDurationMs)}',
+                                          style: TextStyle(
+                                            color: darkScheme.onSurface,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                        Text(
+                                          '終了 ${_formatMs(_endMs)}',
+                                          style: TextStyle(
+                                            color: darkScheme.onSurfaceVariant,
+                                            fontSize: 12,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    RangeSlider(
+                                      values: RangeValues(startSlider, endSlider),
+                                      min: 0.0,
+                                      max: maxSlider,
+                                      activeColor: context.primaryColor,
+                                      inactiveColor: darkScheme.onSurface.withValues(alpha: 0.2),
+                                      onChanged: (_durationMs > _minTrimMs && !_isExporting)
+                                          ? (values) {
+                                              final newStart = values.start.round();
+                                              final newEnd = values.end.round();
+                                              if (newEnd - newStart < _minTrimMs) {
+                                                return;
+                                              }
+                                              final movedStart = newStart != _startMs;
+                                              setState(() {
+                                                _startMs = newStart;
+                                                _endMs = newEnd;
+                                              });
+                                              if (_isPlaying) {
+                                                unawaited(_pausePreview());
+                                              }
+                                              unawaited(_syncTrimRange());
+                                              unawaited(_seekPreview(movedStart ? newStart : newEnd));
+                                            }
+                                          : null,
+                                    ),
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _FineTuneChip(
+                                              label: '-1s',
+                                              onTap: (_durationMs > 0 && !_isExporting)
+                                                  ? () => _adjustStart(-1000)
+                                                  : null,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            _FineTuneChip(
+                                              label: '+1s',
+                                              onTap: (_durationMs > 0 && !_isExporting)
+                                                  ? () => _adjustStart(1000)
+                                                  : null,
+                                            ),
+                                          ],
+                                        ),
+                                        Text(
+                                          '${_rotationDegrees}°${(_flipHorizontal || _flipVertical) ? '・反転' : ''}',
+                                          style: TextStyle(
+                                            color: darkScheme.onSurfaceVariant,
+                                            fontSize: 12,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _FineTuneChip(
+                                              label: '-1s',
+                                              onTap: (_durationMs > 0 && !_isExporting)
+                                                  ? () => _adjustEnd(-1000)
+                                                  : null,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            _FineTuneChip(
+                                              label: '+1s',
+                                              onTap: (_durationMs > 0 && !_isExporting)
+                                                  ? () => _adjustEnd(1000)
+                                                  : null,
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 36, left: 24, right: 24, top: 8),
+                                child: Row(
+                                  children: [
+                                    const Spacer(),
+                                    ImmichTextButton(
+                                      labelText: context.t.reset,
+                                      onPressed: _resetAll,
+                                      variant: ImmichVariant.ghost,
+                                      expanded: false,
+                                      disabled: !_hasChanges || _isExporting,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_isExporting)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      child: Center(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 32),
+                          padding: const EdgeInsets.all(24),
+                          decoration: BoxDecoration(
+                            color: darkScheme.surface,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _phaseLabel(_exportPhase),
+                                style: TextStyle(
+                                  color: darkScheme.onSurface,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              LinearProgressIndicator(
+                                value: _exportProgress > 0 ? _exportProgress : null,
+                                color: context.primaryColor,
+                                backgroundColor: darkScheme.onSurface.withValues(alpha: 0.15),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                '${(_exportProgress * 100).round()}%',
+                                style: TextStyle(
+                                  color: darkScheme.onSurfaceVariant,
+                                  fontSize: 13,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              ImmichTextButton(
+                                labelText: context.t.cancel,
+                                onPressed: _cancelExport,
+                                variant: ImmichVariant.ghost,
+                                expanded: false,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -601,19 +777,21 @@ class _FineTuneChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final colorScheme = Theme.of(context).colorScheme;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: Colors.white12,
+          color: colorScheme.onSurface.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: onTap != null ? Colors.white : Colors.white38,
+            color: enabled ? colorScheme.onSurface : colorScheme.onSurface.withValues(alpha: 0.35),
             fontSize: 12,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),

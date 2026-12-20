@@ -175,6 +175,11 @@ class MainActivity : FlutterFragmentActivity() {
         else -> result.notImplemented()
       }
     }
+
+    flutterEngine.platformViewsController.registry.registerViewFactory(
+      "app.alextran.immich/video_editor_preview",
+      VideoEditorPreviewFactory(flutterEngine.dartExecutor.binaryMessenger),
+    )
   }
 
   private fun extractFrame(src: String, isNet: Boolean, hdrs: Map<String, String>, timeUs: Long): Bitmap? {

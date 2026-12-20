@@ -57,6 +57,8 @@ class VideoEditorHelper(
     val startMs = (call.argument<Number>("startMs"))?.toLong() ?: 0L
     val endMs = (call.argument<Number>("endMs"))?.toLong() ?: -1L
     val rotationDegrees = (call.argument<Number>("rotationDegrees"))?.toInt() ?: 0
+    val flipHorizontal = call.argument<Boolean>("flipHorizontal") ?: false
+    val flipVertical = call.argument<Boolean>("flipVertical") ?: false
 
     if (source.isNullOrEmpty()) {
       result.error("INVALID_ARGS", "Missing video source", null)
@@ -66,10 +68,10 @@ class VideoEditorHelper(
     isCancelled = false
 
     if (isNetwork) {
-      downloadAndTransform(source, headers, startMs, endMs, rotationDegrees, result)
+      downloadAndTransform(source, headers, startMs, endMs, rotationDegrees, flipHorizontal, flipVertical, result)
     } else {
       mainHandler.post {
-        startTransform(File(source), isDownloadedTemp = false, startMs, endMs, rotationDegrees, result)
+        startTransform(File(source), isDownloadedTemp = false, startMs, endMs, rotationDegrees, flipHorizontal, flipVertical, result)
       }
     }
   }
@@ -94,6 +96,8 @@ class VideoEditorHelper(
     startMs: Long,
     endMs: Long,
     rotationDegrees: Int,
+    flipHorizontal: Boolean,
+    flipVertical: Boolean,
     result: MethodChannel.Result,
   ) {
     downloadExecutor.execute {
@@ -177,7 +181,7 @@ class VideoEditorHelper(
       }
 
       mainHandler.post {
-        startTransform(inputFile, isDownloadedTemp = true, startMs, endMs, rotationDegrees, result)
+        startTransform(inputFile, isDownloadedTemp = true, startMs, endMs, rotationDegrees, flipHorizontal, flipVertical, result)
       }
     }
   }
@@ -188,6 +192,8 @@ class VideoEditorHelper(
     startMs: Long,
     endMs: Long,
     rotationDegrees: Int,
+    flipHorizontal: Boolean,
+    flipVertical: Boolean,
     result: MethodChannel.Result,
   ) {
     if (isCancelled) {
@@ -216,11 +222,12 @@ class VideoEditorHelper(
 
     val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
     val normalizedCw = ((rotationDegrees % 360) + 360) % 360
-    if (normalizedCw != 0) {
-      // Media3 ScaleAndRotateTransformation rotates counter-clockwise for positive degrees
+    if (normalizedCw != 0 || flipHorizontal || flipVertical) {
+      // Media3 ScaleAndRotateTransformation applies scale first, then CCW rotation
       val ccwDegrees = ((360 - normalizedCw) % 360).toFloat()
       val videoEffects = listOf<Effect>(
         ScaleAndRotateTransformation.Builder()
+          .setScale(if (flipHorizontal) -1f else 1f, if (flipVertical) -1f else 1f)
           .setRotationDegrees(ccwDegrees)
           .build(),
       )
