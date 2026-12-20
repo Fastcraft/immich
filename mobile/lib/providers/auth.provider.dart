@@ -144,7 +144,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
     if (user != null) {
       state = state.copyWith(
-        deviceId: deviceId,
         userId: user.id,
         userEmail: user.email,
         isAuthenticated: true,
