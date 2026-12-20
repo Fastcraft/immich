@@ -36,6 +36,7 @@ enum TimelineOrigin {
   albumActivities,
   folder,
   recentlyAdded,
+  notInAlbum,
 }
 
 class TimelineFactory {
@@ -74,7 +75,14 @@ class TimelineFactory {
 
   TimelineService lockedFolder(String userId) => TimelineService(_timelineRepository.locked(userId, groupBy));
 
-  TimelineService video(String userId) => TimelineService(_timelineRepository.video(userId, groupBy));
+  TimelineService video(String userId, {SortAssetsBy sortBy = SortAssetsBy.taken}) =>
+      TimelineService(_timelineRepository.video(userId, groupBy, sortBy: sortBy));
+
+  TimelineService notInAlbum(
+    String userId, {
+    AssetType? typeFilter,
+    SortAssetsBy sortBy = SortAssetsBy.uploaded,
+  }) => TimelineService(_timelineRepository.notInAlbum(userId, groupBy, typeFilter: typeFilter, sortBy: sortBy));
 
   TimelineService place(String place) => TimelineService(_timelineRepository.place(place, groupBy));
 

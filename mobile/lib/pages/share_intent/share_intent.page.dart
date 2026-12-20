@@ -32,7 +32,7 @@ class ShareIntentPage extends ConsumerStatefulWidget {
 }
 
 class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
-  RemoteAlbum? _selectedAlbum;
+  List<RemoteAlbum> _selectedAlbums = [];
   RemoteAlbum? _completedAlbum;
   String? _newAlbumTitle;
   String? _newAlbumDescription;
@@ -58,7 +58,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
       builder: (sheetContext) {
         return _ShareIntentAlbumPickerSheet(
           albums: albums,
-          currentSelectedAlbumId: _selectedAlbum?.id,
+          currentSelectedAlbumIds: _selectedAlbums.map((a) => a.id).toSet(),
           currentNewAlbumTitle: _newAlbumTitle,
           currentNewAlbumDescription: _newAlbumDescription,
         );
@@ -71,13 +71,19 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
 
     if (result == '__NONE__') {
       setState(() {
-        _selectedAlbum = null;
+        _selectedAlbums = [];
+        _newAlbumTitle = null;
+        _newAlbumDescription = null;
+      });
+    } else if (result is List<RemoteAlbum>) {
+      setState(() {
+        _selectedAlbums = result;
         _newAlbumTitle = null;
         _newAlbumDescription = null;
       });
     } else if (result is RemoteAlbum) {
       setState(() {
-        _selectedAlbum = result;
+        _selectedAlbums = [result];
         _newAlbumTitle = null;
         _newAlbumDescription = null;
       });
@@ -85,23 +91,25 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
       setState(() {
         _newAlbumTitle = result.title;
         _newAlbumDescription = result.description;
-        _selectedAlbum = null;
+        _selectedAlbums = [];
       });
     } else if (result is String) {
       setState(() {
         _newAlbumTitle = result;
         _newAlbumDescription = null;
-        _selectedAlbum = null;
+        _selectedAlbums = [];
       });
     }
   }
 
   Widget _buildAlbumSelectorCard(BuildContext context, bool disabled) {
     final String albumText;
-    final bool hasSelection = _selectedAlbum != null || _newAlbumTitle != null;
+    final bool hasSelection = _selectedAlbums.isNotEmpty || _newAlbumTitle != null;
 
-    if (_selectedAlbum != null) {
-      albumText = _selectedAlbum!.name;
+    if (_selectedAlbums.length == 1) {
+      albumText = _selectedAlbums.first.name;
+    } else if (_selectedAlbums.length > 1) {
+      albumText = '${_selectedAlbums.first.name} (+${_selectedAlbums.length - 1})';
     } else if (_newAlbumTitle != null) {
       if (_newAlbumDescription != null && _newAlbumDescription!.isNotEmpty) {
         albumText = '${_newAlbumTitle!} (${_newAlbumDescription!})';
@@ -159,7 +167,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
                   splashRadius: 16,
                   onPressed: () {
                     setState(() {
-                      _selectedAlbum = null;
+                      _selectedAlbums = [];
                       _newAlbumTitle = null;
                       _newAlbumDescription = null;
                     });
@@ -211,25 +219,31 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
       final uploadNotifier = ref.read(shareIntentUploadProvider.notifier);
       final remoteAlbumNotifier = ref.read(remoteAlbumProvider.notifier);
       final backgroundSync = ref.read(backgroundSyncProvider);
-      final selectedAlbum = _selectedAlbum;
+      final selectedAlbums = List<RemoteAlbum>.of(_selectedAlbums);
       final newAlbumTitle = _newAlbumTitle;
       final newAlbumDescription = _newAlbumDescription;
 
       final uploadedIds = await uploadNotifier.uploadAll(filesToUpload);
 
       if (uploadedIds.isNotEmpty) {
-        if (selectedAlbum != null) {
-          try {
-            await remoteAlbumNotifier.addAssets(selectedAlbum.id, uploadedIds);
-            if (mounted) {
-              setState(() => _completedAlbum = selectedAlbum);
-              ImmichToast.show(
-                context: context,
-                msg: context.t.add_to_album_bottom_sheet_added(album: selectedAlbum.name),
-              );
+        if (selectedAlbums.isNotEmpty) {
+          RemoteAlbum? firstAdded;
+          var addedCount = 0;
+          for (final album in selectedAlbums) {
+            try {
+              await remoteAlbumNotifier.addAssets(album.id, uploadedIds);
+              firstAdded ??= album;
+              addedCount++;
+            } catch (_) {
+              // Error handling handled by provider
             }
-          } catch (_) {
-            // Error handling handled by provider
+          }
+          if (mounted && firstAdded != null) {
+            setState(() => _completedAlbum = firstAdded);
+            final msg = addedCount == 1
+                ? context.t.add_to_album_bottom_sheet_added(album: firstAdded.name)
+                : context.t.add_to_album_bottom_sheet_added(album: '${firstAdded.name} (+${addedCount - 1})');
+            ImmichToast.show(context: context, msg: msg);
           }
         } else if (newAlbumTitle != null && newAlbumTitle.isNotEmpty) {
           try {
@@ -380,13 +394,13 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
 
 class _ShareIntentAlbumPickerSheet extends StatefulWidget {
   final List<RemoteAlbum> albums;
-  final String? currentSelectedAlbumId;
+  final Set<String> currentSelectedAlbumIds;
   final String? currentNewAlbumTitle;
   final String? currentNewAlbumDescription;
 
   const _ShareIntentAlbumPickerSheet({
     required this.albums,
-    this.currentSelectedAlbumId,
+    this.currentSelectedAlbumIds = const {},
     this.currentNewAlbumTitle,
     this.currentNewAlbumDescription,
   });
@@ -397,6 +411,22 @@ class _ShareIntentAlbumPickerSheet extends StatefulWidget {
 
 class _ShareIntentAlbumPickerSheetState extends State<_ShareIntentAlbumPickerSheet> {
   String _searchQuery = '';
+  late Set<String> _selectedIds;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedIds = Set<String>.from(widget.currentSelectedAlbumIds);
+  }
+
+  void _confirmSelection() {
+    if (_selectedIds.isEmpty) {
+      Navigator.of(context).pop('__NONE__');
+      return;
+    }
+    final selected = widget.albums.where((album) => _selectedIds.contains(album.id)).toList(growable: false);
+    Navigator.of(context).pop(selected);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -428,11 +458,13 @@ class _ShareIntentAlbumPickerSheetState extends State<_ShareIntentAlbumPickerShe
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      context.t.add_to_album,
-                      style: context.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                    Expanded(
+                      child: Text(
+                        context.t.add_to_album,
+                        style: context.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     TextButton.icon(
                       style: TextButton.styleFrom(
@@ -457,10 +489,23 @@ class _ShareIntentAlbumPickerSheetState extends State<_ShareIntentAlbumPickerShe
                           }
                         }
                       },
-                      icon: Icon(Icons.add, color: context.primaryColor, size: 20),
+                      icon: Icon(Icons.add, color: context.primaryColor, size: 18),
                       label: Text(
                         context.t.common_create_new_album,
-                        style: TextStyle(color: context.primaryColor, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: context.primaryColor, fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: _confirmSelection,
+                      child: Text(
+                        _selectedIds.isEmpty ? context.t.done : '${context.t.done} (${_selectedIds.length})',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ],
@@ -491,7 +536,7 @@ class _ShareIntentAlbumPickerSheetState extends State<_ShareIntentAlbumPickerShe
                   itemCount: filteredAlbums.length + 1,
                   itemBuilder: (context, index) {
                     if (index == 0) {
-                      final isSelected = widget.currentSelectedAlbumId == null && widget.currentNewAlbumTitle == null;
+                      final isSelected = _selectedIds.isEmpty && widget.currentNewAlbumTitle == null;
                       return ListTile(
                         leading: Container(
                           width: 44,
@@ -505,12 +550,15 @@ class _ShareIntentAlbumPickerSheetState extends State<_ShareIntentAlbumPickerShe
                         title: Text(context.t.none),
                         subtitle: Text(context.t.photos),
                         trailing: isSelected ? Icon(Icons.check_rounded, color: context.primaryColor) : null,
-                        onTap: () => Navigator.of(context).pop('__NONE__'),
+                        onTap: () {
+                          setState(() => _selectedIds.clear());
+                          Navigator.of(context).pop('__NONE__');
+                        },
                       );
                     }
 
                     final album = filteredAlbums[index - 1];
-                    final isSelected = widget.currentSelectedAlbumId == album.id;
+                    final isSelected = _selectedIds.contains(album.id);
 
                     return ListTile(
                       leading: Container(
@@ -532,8 +580,17 @@ class _ShareIntentAlbumPickerSheetState extends State<_ShareIntentAlbumPickerShe
                         style: TextStyle(fontWeight: isSelected ? FontWeight.bold : FontWeight.normal),
                       ),
                       subtitle: Text(context.t.items_count(count: album.assetCount)),
-                      trailing: isSelected ? Icon(Icons.check_rounded, color: context.primaryColor) : null,
-                      onTap: () => Navigator.of(context).pop(album),
+                      trailing: Icon(
+                        isSelected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                        color: isSelected ? context.primaryColor : context.colorScheme.onSurfaceVariant,
+                      ),
+                      onTap: () {
+                        setState(() {
+                          if (!_selectedIds.add(album.id)) {
+                            _selectedIds.remove(album.id);
+                          }
+                        });
+                      },
                     );
                   },
                 ),

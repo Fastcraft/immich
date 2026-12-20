@@ -424,15 +424,41 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
     groupBy: groupBy,
   );
 
-  TimelineQuery video(String userId, GroupAssetsBy groupBy) => _remoteQueryBuilder(
-    filter: (row) =>
-        row.deletedAt.isNull() &
-        row.type.equalsValue(AssetType.video) &
-        row.visibility.equalsValue(AssetVisibility.timeline) &
-        row.ownerId.equals(userId),
-    origin: TimelineOrigin.video,
+  TimelineQuery video(String userId, GroupAssetsBy groupBy, {SortAssetsBy sortBy = SortAssetsBy.taken}) =>
+      _remoteQueryBuilder(
+        filter: (row) =>
+            row.deletedAt.isNull() &
+            row.type.equalsValue(AssetType.video) &
+            row.visibility.equalsValue(AssetVisibility.timeline) &
+            row.ownerId.equals(userId),
+        origin: TimelineOrigin.video,
+        groupBy: groupBy,
+        joinLocal: true,
+        sortBy: sortBy,
+      );
+
+  TimelineQuery notInAlbum(
+    String userId,
+    GroupAssetsBy groupBy, {
+    AssetType? typeFilter,
+    SortAssetsBy sortBy = SortAssetsBy.uploaded,
+  }) => _remoteQueryBuilder(
+    filter: (row) {
+      final albumAssetIds = _db.remoteAlbumAssetEntity.selectOnly()..addColumns([_db.remoteAlbumAssetEntity.assetId]);
+      var expr =
+          row.deletedAt.isNull() &
+          row.ownerId.equals(userId) &
+          row.visibility.equalsValue(AssetVisibility.timeline) &
+          row.id.isNotInQuery(albumAssetIds);
+      if (typeFilter != null) {
+        expr = expr & row.type.equalsValue(typeFilter);
+      }
+      return expr;
+    },
+    origin: TimelineOrigin.notInAlbum,
     groupBy: groupBy,
     joinLocal: true,
+    sortBy: sortBy,
   );
 
   TimelineQuery place(String place, GroupAssetsBy groupBy) => (

@@ -87,6 +87,22 @@ class _ActionButtonGrid extends ConsumerWidget {
             Row(
               children: [
                 _ActionButton(
+                  icon: Icons.photo_library_outlined,
+                  onTap: () => context.pushRoute(const NotInAlbumRoute()),
+                  label: context.t.not_in_any_album,
+                ),
+                const SizedBox(width: 8),
+                _ActionButton(
+                  icon: Icons.videocam_outlined,
+                  onTap: () => context.pushRoute(const VideoRoute()),
+                  label: context.t.videos,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _ActionButton(
                   icon: Icons.link_outlined,
                   onTap: () => context.pushRoute(const SharedLinkRoute()),
                   label: context.t.shared_links,
