@@ -163,7 +163,7 @@ class MainActivity : FlutterFragmentActivity() {
       }
 
     val videoEditorChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.alextran.immich/video_editor")
-    val editorHelper = VideoEditorHelper(this, videoEditorChannel)
+    val editorHelper = VideoEditorHelper(applicationContext, videoEditorChannel)
     videoEditorHelper = editorHelper
     videoEditorChannel.setMethodCallHandler { call, result ->
       when (call.method) {

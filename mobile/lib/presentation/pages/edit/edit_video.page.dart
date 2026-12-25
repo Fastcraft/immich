@@ -36,13 +36,14 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
   MethodChannel? _previewChannel;
   Timer? _seekThrottleTimer;
   int? _pendingSeekMs;
+  int? _lastDraggedHandleMs;
   bool _isSourceResolving = true;
   bool _isReady = false;
   bool _isPlaying = false;
   String? _loadError;
 
   int _durationMs = 0;
-  int _positionMs = 0;
+  final ValueNotifier<int> _positionMsNotifier = ValueNotifier<int>(0);
   int _startMs = 0;
   int _endMs = 0;
   int _rotationDegrees = 0; // clockwise: 0, 90, 180, 270
@@ -76,6 +77,10 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
     WidgetsBinding.instance.removeObserver(this);
     _seekThrottleTimer?.cancel();
     _seekThrottleTimer = null;
+    if (_isExporting) {
+      unawaited(ref.read(videoEditorServiceProvider).cancel());
+    }
+    _positionMsNotifier.dispose();
     _previewChannel?.setMethodCallHandler(null);
     _previewChannel = null;
     super.dispose();
@@ -88,7 +93,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
     }
   }
 
-  void _schedulePreviewSeek(int positionMs) {
+  void _schedulePreviewSeek(int positionMs, {bool exact = false}) {
     _pendingSeekMs = positionMs;
     if (_seekThrottleTimer?.isActive ?? false) {
       return;
@@ -97,7 +102,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
       final target = _pendingSeekMs;
       _pendingSeekMs = null;
       if (target != null && mounted) {
-        unawaited(_seekPreview(target));
+        unawaited(_seekPreview(target, exact: exact));
       }
     });
   }
@@ -182,21 +187,22 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
           setState(() {
             _isReady = true;
             if (duration > 0) {
+              final effectiveMinTrim = duration < _minTrimMs ? duration : _minTrimMs;
               final wasUninitialized = _durationMs <= 0 || _endMs >= _durationMs;
               _durationMs = duration;
               if (wasUninitialized) {
                 _endMs = duration;
               } else {
-                _endMs = _endMs.clamp(_minTrimMs, duration);
+                _endMs = _endMs.clamp(effectiveMinTrim, duration);
               }
-              _startMs = _startMs.clamp(0, (_endMs - _minTrimMs).clamp(0, duration));
+              _startMs = _startMs.clamp(0, (_endMs - effectiveMinTrim).clamp(0, duration));
             }
           });
           unawaited(_syncTrimRange());
           unawaited(_syncPreviewTransform());
         case 'onPosition':
           final pos = (args?['positionMs'] as num?)?.toInt() ?? 0;
-          setState(() => _positionMs = pos);
+          _positionMsNotifier.value = pos;
         case 'onPlayingChanged':
           final playing = (args?['isPlaying'] as bool?) ?? false;
           setState(() => _isPlaying = playing);
@@ -205,6 +211,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
           setState(() => _loadError = msg);
       }
     });
+    unawaited(channel.invokeMethod('prepare').catchError((_) {}));
   }
 
   Future<void> _syncPreviewTransform() async {
@@ -226,9 +233,9 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
     } catch (_) {}
   }
 
-  Future<void> _seekPreview(int positionMs) async {
+  Future<void> _seekPreview(int positionMs, {bool exact = true}) async {
     try {
-      await _previewChannel?.invokeMethod('seekTo', {'positionMs': positionMs});
+      await _previewChannel?.invokeMethod('seekTo', {'positionMs': positionMs, 'exact': exact});
     } catch (_) {}
   }
 
@@ -246,8 +253,9 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
       if (_isPlaying) {
         await _previewChannel?.invokeMethod('pause');
       } else {
-        if (_positionMs < _startMs || (_endMs > _startMs && _positionMs >= _endMs - 100)) {
-          await _seekPreview(_startMs);
+        final pos = _positionMsNotifier.value;
+        if (pos < _startMs || (_endMs > _startMs && pos >= _endMs - 100)) {
+          await _seekPreview(_startMs, exact: true);
         }
         await _previewChannel?.invokeMethod('play');
       }
@@ -650,7 +658,12 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
                                               if (newEnd - newStart < _minTrimMs) {
                                                 return;
                                               }
+                                              if (newStart == _startMs && newEnd == _endMs) {
+                                                return;
+                                              }
                                               final movedStart = newStart != _startMs;
+                                              final target = movedStart ? newStart : newEnd;
+                                              _lastDraggedHandleMs = target;
                                               setState(() {
                                                 _startMs = newStart;
                                                 _endMs = newEnd;
@@ -659,7 +672,18 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
                                                 unawaited(_pausePreview());
                                               }
                                               unawaited(_syncTrimRange());
-                                              _schedulePreviewSeek(movedStart ? newStart : newEnd);
+                                              _schedulePreviewSeek(target, exact: false);
+                                            }
+                                          : null,
+                                      onChangeEnd: (_durationMs > _minTrimMs && !_isExporting)
+                                          ? (_) {
+                                              _seekThrottleTimer?.cancel();
+                                              _pendingSeekMs = null;
+                                              final target = _lastDraggedHandleMs;
+                                              _lastDraggedHandleMs = null;
+                                              if (target != null) {
+                                                unawaited(_seekPreview(target, exact: true));
+                                              }
                                             }
                                           : null,
                                     ),

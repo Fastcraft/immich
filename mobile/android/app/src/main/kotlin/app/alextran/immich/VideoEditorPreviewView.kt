@@ -61,13 +61,17 @@ class VideoEditorPreviewView(
   private var trimStartMs = 0L
   private var trimEndMs = -1L
   private var readyReported = false
+  private var isPrepared = false
   private var isDisposed = false
+  private val pendingSource: String
+  private val pendingIsNetwork: Boolean
 
   private val positionRunnable = object : Runnable {
     override fun run() {
       if (isDisposed) return
       val pos = player.currentPosition.coerceAtLeast(0L)
       if (player.isPlaying && trimEndMs > trimStartMs && pos >= trimEndMs) {
+        player.setSeekParameters(SeekParameters.EXACT)
         player.seekTo(trimStartMs)
       } else {
         try {
@@ -110,7 +114,9 @@ class VideoEditorPreviewView(
       ExoPlayer.Builder(context).build()
     }
 
-    player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+    pendingSource = source
+    pendingIsNetwork = isNetwork
+
     player.setVideoTextureView(textureView)
     player.addListener(
       object : Player.Listener {
@@ -141,6 +147,7 @@ class VideoEditorPreviewView(
             )
           } else if (playbackState == Player.STATE_ENDED) {
             player.pause()
+            player.setSeekParameters(SeekParameters.EXACT)
             player.seekTo(trimStartMs)
             channel.invokeMethod("onPlayingChanged", mapOf("isPlaying" to false))
             channel.invokeMethod("onPosition", mapOf("positionMs" to trimStartMs))
@@ -164,12 +171,18 @@ class VideoEditorPreviewView(
     )
 
     channel.setMethodCallHandler(this)
+  }
 
-    if (source.isNotEmpty()) {
-      val mediaItem = if (isNetwork) {
-        MediaItem.fromUri(source)
+  private fun prepareIfNeeded() {
+    if (isPrepared || isDisposed) {
+      return
+    }
+    isPrepared = true
+    if (pendingSource.isNotEmpty()) {
+      val mediaItem = if (pendingIsNetwork) {
+        MediaItem.fromUri(pendingSource)
       } else {
-        MediaItem.fromUri(Uri.fromFile(File(source)))
+        MediaItem.fromUri(Uri.fromFile(File(pendingSource)))
       }
       player.setMediaItem(mediaItem)
       player.prepare()
@@ -215,7 +228,12 @@ class VideoEditorPreviewView(
       return
     }
     when (call.method) {
+      "prepare" -> {
+        prepareIfNeeded()
+        result.success(null)
+      }
       "play" -> {
+        player.setSeekParameters(SeekParameters.EXACT)
         player.play()
         result.success(null)
       }
@@ -225,6 +243,8 @@ class VideoEditorPreviewView(
       }
       "seekTo" -> {
         val posMs = (call.argument<Number>("positionMs"))?.toLong() ?: 0L
+        val exact = call.argument<Boolean>("exact") ?: true
+        player.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
         player.seekTo(posMs.coerceAtLeast(0L))
         result.success(null)
       }

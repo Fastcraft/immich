@@ -322,15 +322,27 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
       if (!mounted || _controller != nc) {
         return;
       }
-      await localNotifier.setVolume(1);
+      if (!ref.read(videoPlayerProvider(widget.asset.id)).isMuted) {
+        await localNotifier.setVolume(1);
+      }
     } catch (e) {
       _log.warning('Error during _loadVideo: $e');
     }
   }
 
   void _initController(NativeVideoPlayerController nc) {
-    if (_controller != null || !mounted) {
+    if (!mounted) {
       return;
+    }
+    if (_controller == nc) {
+      return;
+    }
+    if (_controller != null) {
+      _removeListeners();
+      _controller = null;
+      if (_isVideoReady) {
+        setState(() => _isVideoReady = false);
+      }
     }
 
     _notifier.attachController(nc);

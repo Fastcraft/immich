@@ -1,6 +1,6 @@
 package app.alextran.immich
 
-import android.app.Activity
+import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -25,19 +26,39 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+private class SafeResult(private val delegate: MethodChannel.Result) {
+  private val replied = AtomicBoolean(false)
+
+  fun success(value: Any?) {
+    if (replied.compareAndSet(false, true)) {
+      delegate.success(value)
+    }
+  }
+
+  fun error(code: String, message: String?, details: Any? = null) {
+    if (replied.compareAndSet(false, true)) {
+      delegate.error(code, message, details)
+    }
+  }
+}
 
 @OptIn(UnstableApi::class)
 class VideoEditorHelper(
-  private val activity: Activity,
+  private val appContext: Context,
   private val channel: MethodChannel,
 ) {
   private val downloadExecutor = Executors.newSingleThreadExecutor()
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val isExporting = AtomicBoolean(false)
+  private val exportGeneration = AtomicLong(0L)
 
   @Volatile
   private var activeCall: Call? = null
   private var activeTransformer: Transformer? = null
-  private var pendingTransformResult: MethodChannel.Result? = null
+  private var pendingTransformResult: SafeResult? = null
   private var pendingInputFile: File? = null
   private var pendingIsDownloadedTemp = false
   private var pendingOutputFile: File? = null
@@ -47,6 +68,13 @@ class VideoEditorHelper(
   private var isCancelled = false
 
   fun exportVideo(call: MethodCall, result: MethodChannel.Result) {
+    val safeResult = SafeResult(result)
+    if (!isExporting.compareAndSet(false, true)) {
+      safeResult.error("BUSY", "Another video export is already in progress", null)
+      return
+    }
+    val gen = exportGeneration.incrementAndGet()
+
     val source = call.argument<String>("source")
     val isNetwork = call.argument<Boolean>("isNetwork") ?: false
     val headers = (call.argument<Map<*, *>>("headers"))
@@ -62,17 +90,24 @@ class VideoEditorHelper(
     val flipVertical = call.argument<Boolean>("flipVertical") ?: false
 
     if (source.isNullOrEmpty()) {
-      result.error("INVALID_ARGS", "Missing video source", null)
+      isExporting.set(false)
+      safeResult.error("INVALID_ARGS", "Missing video source", null)
+      return
+    }
+
+    if (endMs > 0L && endMs <= startMs) {
+      isExporting.set(false)
+      safeResult.error("INVALID_RANGE", "End time must be greater than start time", null)
       return
     }
 
     isCancelled = false
 
     if (isNetwork) {
-      downloadAndTransform(source, headers, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
+      downloadAndTransform(gen, source, headers, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, safeResult)
     } else {
       mainHandler.post {
-        startTransform(File(source), isDownloadedTemp = false, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
+        startTransform(gen, File(source), isDownloadedTemp = false, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, safeResult)
       }
     }
   }
@@ -92,6 +127,7 @@ class VideoEditorHelper(
   }
 
   private fun downloadAndTransform(
+    gen: Long,
     url: String,
     headers: Map<String, String>,
     startMs: Long,
@@ -100,12 +136,18 @@ class VideoEditorHelper(
     rotationDegrees: Int,
     flipHorizontal: Boolean,
     flipVertical: Boolean,
-    result: MethodChannel.Result,
+    result: SafeResult,
   ) {
     downloadExecutor.execute {
-      val workDir = File(activity.cacheDir, "video_editor").apply { mkdirs() }
+      val workDir = File(appContext.cacheDir, "video_editor").apply { mkdirs() }
       val inputFile = File(workDir, "input_${System.currentTimeMillis()}.mp4")
       var replied = false
+
+      if (isCancelled || exportGeneration.get() != gen) {
+        if (exportGeneration.get() == gen) isExporting.set(false)
+        mainHandler.post { result.error("CANCELLED", "Cancelled by user", null) }
+        return@execute
+      }
 
       try {
         val requestBuilder = Request.Builder().url(url)
@@ -114,9 +156,10 @@ class VideoEditorHelper(
         activeCall = httpCall
 
         httpCall.execute().use { response ->
-          if (isCancelled) {
+          if (isCancelled || exportGeneration.get() != gen) {
             inputFile.delete()
             replied = true
+            if (exportGeneration.get() == gen) isExporting.set(false)
             mainHandler.post { result.error("CANCELLED", "Cancelled by user", null) }
             return@execute
           }
@@ -125,6 +168,7 @@ class VideoEditorHelper(
             inputFile.delete()
             val code = response.code
             replied = true
+            if (exportGeneration.get() == gen) isExporting.set(false)
             mainHandler.post { result.error("DOWNLOAD_FAILED", "HTTP $code", null) }
             return@execute
           }
@@ -133,6 +177,7 @@ class VideoEditorHelper(
           if (body == null) {
             inputFile.delete()
             replied = true
+            if (exportGeneration.get() == gen) isExporting.set(false)
             mainHandler.post { result.error("DOWNLOAD_FAILED", "Empty response body", null) }
             return@execute
           }
@@ -145,7 +190,7 @@ class VideoEditorHelper(
           body.byteStream().use { input ->
             FileOutputStream(inputFile).use { output ->
               while (true) {
-                if (isCancelled) {
+                if (isCancelled || exportGeneration.get() != gen) {
                   throw IOException("Cancelled")
                 }
                 val read = input.read(buffer)
@@ -167,28 +212,31 @@ class VideoEditorHelper(
       } catch (e: Exception) {
         inputFile.delete()
         if (!replied) {
-          val errCode = if (isCancelled) "CANCELLED" else "DOWNLOAD_FAILED"
-          val errMsg = if (isCancelled) "Cancelled by user" else (e.message ?: "Download failed")
+          if (exportGeneration.get() == gen) isExporting.set(false)
+          val errCode = if (isCancelled || exportGeneration.get() != gen) "CANCELLED" else "DOWNLOAD_FAILED"
+          val errMsg = if (errCode == "CANCELLED") "Cancelled by user" else (e.message ?: "Download failed")
           mainHandler.post { result.error(errCode, errMsg, null) }
         }
         return@execute
       } finally {
-        activeCall = null
+        if (exportGeneration.get() == gen) activeCall = null
       }
 
-      if (isCancelled) {
+      if (isCancelled || exportGeneration.get() != gen) {
         inputFile.delete()
+        if (exportGeneration.get() == gen) isExporting.set(false)
         mainHandler.post { result.error("CANCELLED", "Cancelled by user", null) }
         return@execute
       }
 
       mainHandler.post {
-        startTransform(inputFile, isDownloadedTemp = true, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
+        startTransform(gen, inputFile, isDownloadedTemp = true, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
       }
     }
   }
 
   private fun startTransform(
+    gen: Long,
     inputFile: File,
     isDownloadedTemp: Boolean,
     startMs: Long,
@@ -197,20 +245,22 @@ class VideoEditorHelper(
     rotationDegrees: Int,
     flipHorizontal: Boolean,
     flipVertical: Boolean,
-    result: MethodChannel.Result,
+    result: SafeResult,
   ) {
-    if (isCancelled) {
+    if (isCancelled || exportGeneration.get() != gen) {
       if (isDownloadedTemp) inputFile.delete()
+      isExporting.set(false)
       result.error("CANCELLED", "Cancelled by user", null)
       return
     }
 
     if (!inputFile.exists()) {
+      isExporting.set(false)
       result.error("INVALID_SOURCE", "Input video file does not exist", null)
       return
     }
 
-    val outputDir = File(activity.cacheDir, "video_editor").apply { mkdirs() }
+    val outputDir = File(appContext.cacheDir, "video_editor").apply { mkdirs() }
     val outputFile = File(outputDir, "edited_${System.currentTimeMillis()}.mp4")
 
     val mediaItemBuilder = MediaItem.Builder().setUri(Uri.fromFile(inputFile))
@@ -253,9 +303,10 @@ class VideoEditorHelper(
       pendingInputFile = null
       pendingIsDownloadedTemp = false
       pendingOutputFile = null
+      isExporting.set(false)
     }
 
-    val transformerBuilder = Transformer.Builder(activity.applicationContext)
+    val transformerBuilder = Transformer.Builder(appContext)
     if (hasTrim && !hasTransform) {
       transformerBuilder.experimentalSetTrimOptimizationEnabled(true)
     }
@@ -303,7 +354,15 @@ class VideoEditorHelper(
     sendProgress("processing", 0.0)
 
     try {
-      transformer.start(editedMediaItem, outputFile.absolutePath)
+      if (hasTransform) {
+        val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(editedMediaItem))
+        val composition = Composition.Builder(sequence)
+          .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+          .build()
+        transformer.start(composition, outputFile.absolutePath)
+      } else {
+        transformer.start(editedMediaItem, outputFile.absolutePath)
+      }
     } catch (e: Exception) {
       if (!completed) {
         completed = true
@@ -339,6 +398,7 @@ class VideoEditorHelper(
 
   fun cancel() {
     isCancelled = true
+    exportGeneration.incrementAndGet()
     try {
       activeCall?.cancel()
     } catch (_: Exception) {}
@@ -358,6 +418,7 @@ class VideoEditorHelper(
       pendingInputFile = null
       pendingIsDownloadedTemp = false
       pendingOutputFile = null
+      isExporting.set(false)
       r?.error("CANCELLED", "Cancelled by user", null)
     }
   }

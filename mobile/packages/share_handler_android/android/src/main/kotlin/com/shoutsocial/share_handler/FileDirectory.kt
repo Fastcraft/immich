@@ -108,7 +108,7 @@ object FileDirectory {
             Log.e(TAG, "Failed to resolve absolute path for URI: $uri", e)
         }
 
-        return uri.path
+        return if ("file".equals(uri.scheme, ignoreCase = true)) uri.path else null
     }
 
     /**
@@ -298,7 +298,8 @@ object FileDirectory {
             pruneOldCacheFiles(cacheSubDir)
         }
 
-        val targetFile = File(cacheSubDir, fileName)
+        val uriHash = Integer.toHexString(uri.toString().hashCode())
+        val targetFile = File(cacheSubDir, "${uriHash}_$fileName")
 
         // If target file already exists and has the same length, reuse it
         if (targetFile.exists() && uriLength > 0L && targetFile.length() == uriLength) {

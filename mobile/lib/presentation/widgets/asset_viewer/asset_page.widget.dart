@@ -86,6 +86,21 @@ class _AssetPageState extends ConsumerState<AssetPage> {
 
   BaseAsset? _asset;
 
+  BaseAsset? _activeDisplayAsset() {
+    final base = _asset;
+    if (base == null) {
+      return null;
+    }
+    final showAssetStack = ref.read(timelineServiceProvider).origin != TimelineOrigin.trash;
+    final stackChildren = showAssetStack ? ref.read(stackChildrenNotifier(base)).valueOrNull : null;
+    if (stackChildren != null && stackChildren.isNotEmpty) {
+      final stackIndex = ref.read(assetViewerProvider).stackIndex;
+      final safeStackIndex = stackIndex.clamp(0, stackChildren.length - 1);
+      return stackChildren.elementAt(safeStackIndex);
+    }
+    return base;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -208,7 +223,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       return;
     }
 
-    if (!_isZoomed && (_asset?.isVideo ?? false) && Platform.isAndroid) {
+    if (!_isZoomed && (_activeDisplayAsset()?.isVideo ?? false) && Platform.isAndroid) {
       final dx = details.globalPosition.dx;
       final width = context.width;
       if (dx < width * 0.25) {
@@ -261,7 +276,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       unawaited(_viewerControlsChannel.invokeMethod('setBrightness', {'value': value}).catchError((_) {}));
     } else {
       unawaited(_viewerControlsChannel.invokeMethod('setVolume', {'value': value}).catchError((_) {}));
-      final asset = _asset;
+      final asset = _activeDisplayAsset();
       if (value > 0.05 && asset != null && asset.isVideo) {
         if (ref.read(videoPlayerProvider(asset.id)).isMuted) {
           unawaited(ref.read(videoPlayerProvider(asset.id).notifier).toggleMute());

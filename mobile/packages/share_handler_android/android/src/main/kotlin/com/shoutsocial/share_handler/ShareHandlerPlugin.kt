@@ -88,6 +88,9 @@ class ShareHandlerPlugin : FlutterPlugin, Messages.ShareHandlerApi, EventChannel
 
   override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
     Messages.ShareHandlerApi.setup(binding.binaryMessenger, null)
+    eventChannel?.setStreamHandler(null)
+    eventChannel = null
+    eventSink = null
     thumbnailChannel?.setMethodCallHandler(null)
     thumbnailChannel = null
     pluginScope.cancel()
@@ -173,6 +176,7 @@ class ShareHandlerPlugin : FlutterPlugin, Messages.ShareHandlerApi, EventChannel
   }
 
   override fun resetInitialSharedMedia() {
+    initialMediaJob?.cancel()
     initialMedia = null
     initialMediaJob = null
   }

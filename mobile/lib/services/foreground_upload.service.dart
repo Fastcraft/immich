@@ -463,10 +463,7 @@ class ForegroundUploadService {
       final stats = await file.stat();
       final fileModifiedAt = stats.modified.year > 1970 ? stats.modified : DateTime.now();
       final fileCreatedAt = stats.changed.year > 1970 ? stats.changed : fileModifiedAt;
-      var filename = p.basename(file.path);
-      if (p.extension(filename).isEmpty) {
-        filename = '$filename.mp4';
-      }
+      final filename = p.basename(file.path);
 
       final fields = {
         'fileCreatedAt': fileCreatedAt.toUtc().toIso8601String(),

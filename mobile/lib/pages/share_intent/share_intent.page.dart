@@ -253,7 +253,12 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
               assetIds: uploadedIds,
             );
             if (mounted && album != null) {
-              setState(() => _completedAlbum = album);
+              setState(() {
+                _selectedAlbums = [album];
+                _newAlbumTitle = null;
+                _newAlbumDescription = null;
+                _completedAlbum = album;
+              });
               ImmichToast.show(
                 context: context,
                 msg: context.t.add_to_album_bottom_sheet_added(album: album.name),
