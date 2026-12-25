@@ -5,11 +5,13 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:immich_mobile/domain/models/album/album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
@@ -22,8 +24,9 @@ import 'package:immich_ui/immich_ui.dart';
 
 class EditVideoPage extends ConsumerStatefulWidget {
   final BaseAsset asset;
+  final RemoteAlbum? currentAlbum;
 
-  const EditVideoPage({super.key, required this.asset});
+  const EditVideoPage({super.key, required this.asset, this.currentAlbum});
 
   @override
   ConsumerState<EditVideoPage> createState() => _EditVideoPageState();
@@ -49,15 +52,18 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
   int _rotationDegrees = 0; // clockwise: 0, 90, 180, 270
   bool _flipHorizontal = false;
   bool _flipVertical = false;
+  bool _removeAudio = false;
+  bool _addToCurrentAlbum = true;
 
   bool _isExporting = false;
   VideoEditPhase _exportPhase = VideoEditPhase.downloading;
   double _exportProgress = 0.0;
 
+  bool get _hasTransform => _rotationDegrees != 0 || _flipHorizontal || _flipVertical;
+
   bool get _hasChanges =>
-      _rotationDegrees != 0 ||
-      _flipHorizontal ||
-      _flipVertical ||
+      _hasTransform ||
+      _removeAudio ||
       (_durationMs > 0 && (_startMs > 0 || _endMs < _durationMs));
 
   @override
@@ -200,6 +206,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
           });
           unawaited(_syncTrimRange());
           unawaited(_syncPreviewTransform());
+          unawaited(_syncPreviewMuted());
         case 'onPosition':
           final pos = (args?['positionMs'] as num?)?.toInt() ?? 0;
           _positionMsNotifier.value = pos;
@@ -300,15 +307,28 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
     unawaited(_syncPreviewTransform());
   }
 
+  Future<void> _syncPreviewMuted() async {
+    try {
+      await _previewChannel?.invokeMethod('setMuted', {'muted': _removeAudio});
+    } catch (_) {}
+  }
+
+  void _toggleRemoveAudio() {
+    setState(() => _removeAudio = !_removeAudio);
+    unawaited(_syncPreviewMuted());
+  }
+
   void _resetAll() {
     setState(() {
       _rotationDegrees = 0;
       _flipHorizontal = false;
       _flipVertical = false;
+      _removeAudio = false;
       _startMs = 0;
       _endMs = _durationMs;
     });
     unawaited(_syncPreviewTransform());
+    unawaited(_syncPreviewMuted());
     unawaited(_syncTrimRange());
     unawaited(_seekPreview(0));
   }
@@ -379,6 +399,7 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
       rotationDegrees: _rotationDegrees,
       flipHorizontal: _flipHorizontal,
       flipVertical: _flipVertical,
+      removeAudio: _removeAudio,
       onProgress: (p) {
         if (mounted) {
           setState(() {
@@ -393,17 +414,29 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
       return;
     }
 
-    setState(() => _isExporting = false);
-
     if (result.cancelled) {
+      setState(() => _isExporting = false);
       return;
     }
 
     if (result.success) {
+      final album = widget.currentAlbum;
+      final newAssetId = result.remoteAssetId;
+      if (_addToCurrentAlbum && album != null && newAssetId != null) {
+        try {
+          await ref.read(remoteAlbumProvider.notifier).addAssets(album.id, [newAssetId]);
+        } catch (_) {}
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() => _isExporting = false);
       ImmichToast.show(context: context, msg: context.t.success, toastType: ToastType.success);
       Navigator.of(context).pop(true);
       return;
     }
+
+    setState(() => _isExporting = false);
 
     ImmichToast.show(
       context: context,
@@ -585,6 +618,13 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
                                         ),
                                       ],
                                     ),
+                                    ImmichIconButton(
+                                      icon: _removeAudio ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                                      variant: ImmichVariant.ghost,
+                                      color: _removeAudio ? ImmichColor.primary : ImmichColor.secondary,
+                                      disabled: _isExporting,
+                                      onPressed: _toggleRemoveAudio,
+                                    ),
                                     Row(
                                       children: [
                                         ImmichIconButton(
@@ -645,6 +685,63 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
                                         ),
                                       ],
                                     ),
+                                    const SizedBox(height: 6),
+                                    if (_durationMs > 0)
+                                      ValueListenableBuilder<int>(
+                                        valueListenable: _positionMsNotifier,
+                                        builder: (context, posMs, _) {
+                                          final startFrac = (_startMs / _durationMs).clamp(0.0, 1.0);
+                                          final endFrac = (_endMs / _durationMs).clamp(startFrac, 1.0);
+                                          final posFrac = (posMs / _durationMs).clamp(0.0, 1.0);
+                                          return Padding(
+                                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                                            child: SizedBox(
+                                              height: 10,
+                                              child: LayoutBuilder(
+                                                builder: (context, constraints) {
+                                                  final w = constraints.maxWidth;
+                                                  final headX = (posFrac * w - 1.5).clamp(0.0, (w - 3.0).clamp(0.0, w));
+                                                  return Stack(
+                                                    alignment: Alignment.centerLeft,
+                                                    children: [
+                                                      Container(
+                                                        height: 3,
+                                                        width: w,
+                                                        decoration: BoxDecoration(
+                                                          color: darkScheme.onSurface.withValues(alpha: 0.15),
+                                                          borderRadius: BorderRadius.circular(2),
+                                                        ),
+                                                      ),
+                                                      Positioned(
+                                                        left: startFrac * w,
+                                                        width: ((endFrac - startFrac) * w).clamp(0.0, w),
+                                                        child: Container(
+                                                          height: 3,
+                                                          decoration: BoxDecoration(
+                                                            color: context.primaryColor.withValues(alpha: 0.65),
+                                                            borderRadius: BorderRadius.circular(2),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      Positioned(
+                                                        left: headX,
+                                                        child: Container(
+                                                          width: 3,
+                                                          height: 10,
+                                                          decoration: BoxDecoration(
+                                                            color: Colors.white,
+                                                            borderRadius: BorderRadius.circular(2),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  );
+                                                },
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
                                     RangeSlider(
                                       values: RangeValues(startSlider, endSlider),
                                       min: 0.0,
@@ -708,12 +805,25 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
                                             ),
                                           ],
                                         ),
-                                        Text(
-                                          '${_rotationDegrees}°${(_flipHorizontal || _flipVertical) ? '・反転' : ''}',
-                                          style: TextStyle(
-                                            color: darkScheme.onSurfaceVariant,
-                                            fontSize: 12,
-                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                        Flexible(
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                                            child: Text(
+                                              (!_hasTransform &&
+                                                      !_removeAudio &&
+                                                      _durationMs > 0 &&
+                                                      (_startMs > 0 || _endMs < _durationMs))
+                                                  ? '高速カット'
+                                                  : '$_rotationDegrees°${(_flipHorizontal || _flipVertical) ? '・反転' : ''}${_removeAudio ? '・無音' : ''}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color: darkScheme.onSurfaceVariant,
+                                                fontSize: 12,
+                                                fontFeatures: const [FontFeature.tabularFigures()],
+                                              ),
+                                            ),
                                           ),
                                         ),
                                         Row(
@@ -743,7 +853,50 @@ class _EditVideoPageState extends ConsumerState<EditVideoPage> with WidgetsBindi
                                 padding: const EdgeInsets.only(bottom: 36, left: 24, right: 24, top: 8),
                                 child: Row(
                                   children: [
-                                    const Spacer(),
+                                    if (widget.currentAlbum != null)
+                                      Expanded(
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: InkWell(
+                                            onTap: _isExporting
+                                                ? null
+                                                : () => setState(() => _addToCurrentAlbum = !_addToCurrentAlbum),
+                                            borderRadius: BorderRadius.circular(8),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    _addToCurrentAlbum
+                                                        ? Icons.check_box_rounded
+                                                        : Icons.check_box_outline_blank_rounded,
+                                                    size: 20,
+                                                    color: _addToCurrentAlbum
+                                                        ? context.primaryColor
+                                                        : darkScheme.onSurfaceVariant,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Flexible(
+                                                    child: Text(
+                                                      '「${widget.currentAlbum!.name}」に追加',
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: darkScheme.onSurfaceVariant,
+                                                        fontSize: 12,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    else
+                                      const Spacer(),
+                                    const SizedBox(width: 8),
                                     ImmichTextButton(
                                       labelText: context.t.reset,
                                       onPressed: _resetAll,

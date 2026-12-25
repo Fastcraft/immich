@@ -88,6 +88,7 @@ class VideoEditorHelper(
     val rotationDegrees = (call.argument<Number>("rotationDegrees"))?.toInt() ?: 0
     val flipHorizontal = call.argument<Boolean>("flipHorizontal") ?: false
     val flipVertical = call.argument<Boolean>("flipVertical") ?: false
+    val removeAudio = call.argument<Boolean>("removeAudio") ?: false
 
     if (source.isNullOrEmpty()) {
       isExporting.set(false)
@@ -104,10 +105,10 @@ class VideoEditorHelper(
     isCancelled = false
 
     if (isNetwork) {
-      downloadAndTransform(gen, source, headers, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, safeResult)
+      downloadAndTransform(gen, source, headers, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, removeAudio, safeResult)
     } else {
       mainHandler.post {
-        startTransform(gen, File(source), isDownloadedTemp = false, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, safeResult)
+        startTransform(gen, File(source), isDownloadedTemp = false, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, removeAudio, safeResult)
       }
     }
   }
@@ -136,6 +137,7 @@ class VideoEditorHelper(
     rotationDegrees: Int,
     flipHorizontal: Boolean,
     flipVertical: Boolean,
+    removeAudio: Boolean,
     result: SafeResult,
   ) {
     downloadExecutor.execute {
@@ -230,7 +232,7 @@ class VideoEditorHelper(
       }
 
       mainHandler.post {
-        startTransform(gen, inputFile, isDownloadedTemp = true, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, result)
+        startTransform(gen, inputFile, isDownloadedTemp = true, startMs, endMs, totalDurationMs, rotationDegrees, flipHorizontal, flipVertical, removeAudio, result)
       }
     }
   }
@@ -245,6 +247,7 @@ class VideoEditorHelper(
     rotationDegrees: Int,
     flipHorizontal: Boolean,
     flipVertical: Boolean,
+    removeAudio: Boolean,
     result: SafeResult,
   ) {
     if (isCancelled || exportGeneration.get() != gen) {
@@ -275,6 +278,9 @@ class VideoEditorHelper(
     }
 
     val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
+    if (removeAudio) {
+      editedBuilder.setRemoveAudio(true)
+    }
     val normalizedCw = ((rotationDegrees % 360) + 360) % 360
     val hasTransform = normalizedCw != 0 || flipHorizontal || flipVertical
     if (hasTransform) {
@@ -307,7 +313,7 @@ class VideoEditorHelper(
     }
 
     val transformerBuilder = Transformer.Builder(appContext)
-    if (hasTrim && !hasTransform) {
+    if (hasTrim && !hasTransform && !removeAudio) {
       transformerBuilder.experimentalSetTrimOptimizationEnabled(true)
     }
     val transformer = transformerBuilder
@@ -355,7 +361,11 @@ class VideoEditorHelper(
 
     try {
       if (hasTransform) {
-        val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(editedMediaItem))
+        val sequence = if (removeAudio) {
+          EditedMediaItemSequence.withVideoFrom(listOf(editedMediaItem))
+        } else {
+          EditedMediaItemSequence.withAudioAndVideoFrom(listOf(editedMediaItem))
+        }
         val composition = Composition.Builder(sequence)
           .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
           .build()

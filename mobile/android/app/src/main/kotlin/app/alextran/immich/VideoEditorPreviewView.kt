@@ -260,6 +260,11 @@ class VideoEditorPreviewView(
         trimEndMs = (call.argument<Number>("endMs"))?.toLong() ?: -1L
         result.success(null)
       }
+      "setMuted" -> {
+        val muted = call.argument<Boolean>("muted") ?: false
+        player.volume = if (muted) 0f else 1f
+        result.success(null)
+      }
       else -> result.notImplemented()
     }
   }

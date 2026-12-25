@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:immich_mobile/domain/models/album/album.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
@@ -37,9 +39,49 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
   String? _newAlbumTitle;
   String? _newAlbumDescription;
 
+  static List<String> _lastUsedAlbumIds = const [];
+
+  Future<File> _lastAlbumFile() async {
+    final dir = await getApplicationSupportDirectory();
+    return File('${dir.path}${Platform.pathSeparator}last_share_albums.json');
+  }
+
+  Future<void> _loadLastUsedAlbums() async {
+    if (_lastUsedAlbumIds.isNotEmpty) {
+      return;
+    }
+    try {
+      final file = await _lastAlbumFile();
+      // ignore: avoid_slow_async_io
+      if (!await file.exists()) {
+        return;
+      }
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final ids = decoded.whereType<String>().where((id) => id.isNotEmpty).toList(growable: false);
+        if (ids.isNotEmpty && _lastUsedAlbumIds.isEmpty && mounted) {
+          setState(() => _lastUsedAlbumIds = ids);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveLastUsedAlbums(List<String> albumIds) async {
+    if (albumIds.isEmpty) {
+      return;
+    }
+    _lastUsedAlbumIds = List<String>.unmodifiable(albumIds);
+    try {
+      final file = await _lastAlbumFile();
+      await file.writeAsString(jsonEncode(albumIds));
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_loadLastUsedAlbums());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(ref.read(remoteAlbumProvider.notifier).refresh());
     });
@@ -239,6 +281,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
             }
           }
           if (mounted && firstAdded != null) {
+            unawaited(_saveLastUsedAlbums(selectedAlbums.map((a) => a.id).toList(growable: false)));
             setState(() => _completedAlbum = firstAdded);
             final msg = addedCount == 1
                 ? context.t.add_to_album_bottom_sheet_added(album: firstAdded.name)
@@ -253,6 +296,7 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
               assetIds: uploadedIds,
             );
             if (mounted && album != null) {
+              unawaited(_saveLastUsedAlbums([album.id]));
               setState(() {
                 _selectedAlbums = [album];
                 _newAlbumTitle = null;
@@ -363,6 +407,44 @@ class _ShareIntentPageState extends ConsumerState<ShareIntentPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildAlbumSelectorCard(context, isUploading || allCompleted),
+              if (_selectedAlbums.isEmpty &&
+                  _newAlbumTitle == null &&
+                  !isUploading &&
+                  !allCompleted &&
+                  _lastUsedAlbumIds.isNotEmpty)
+                Builder(
+                  builder: (context) {
+                    final allAlbums = ref.watch(remoteAlbumProvider.select((s) => s.albums));
+                    final albumMap = {for (final a in allAlbums) a.id: a};
+                    final matched = _lastUsedAlbumIds.map((id) => albumMap[id]).whereType<RemoteAlbum>().toList();
+                    if (matched.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    final label = matched.length == 1
+                        ? '前回: ${matched.first.name}'
+                        : '前回: ${matched.first.name} (+${matched.length - 1})';
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 8.0),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: ActionChip(
+                          avatar: const Icon(Icons.history_rounded, size: 16),
+                          label: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => setState(() {
+                            _selectedAlbums = matched;
+                            _newAlbumTitle = null;
+                            _newAlbumDescription = null;
+                          }),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               const SizedBox(height: 12),
               if (allCompleted && _completedAlbum != null) ...[
                 SizedBox(

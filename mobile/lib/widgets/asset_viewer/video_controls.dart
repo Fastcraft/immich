@@ -13,6 +13,8 @@ import 'package:immich_mobile/models/cast/cast_manager_state.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/cast.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/current_album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/services/video_frame_capture.service.dart';
 import 'package:immich_mobile/widgets/asset_viewer/animated_play_pause.dart';
@@ -114,13 +116,30 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
     _hideTimer.reset();
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger != null) {
+      final currentAlbum = ref.read(currentRemoteAlbumProvider);
+      final remoteAssetId = result.remoteAssetId;
+      final canAddToAlbum = result.success && currentAlbum != null && remoteAssetId != null;
+      final remoteAlbumNotifier = canAddToAlbum ? ref.read(remoteAlbumProvider.notifier) : null;
       final message = result.success
           ? 'フレームを保存しました (${result.width}x${result.height})${result.usedFallback ? ' ※再生用画質' : ''}'
           : 'フレームの保存に失敗しました: ${result.errorMessage ?? ''}';
       messenger.showSnackBar(
         SnackBar(
           content: Text(message),
-          duration: const Duration(seconds: 3),
+          duration: Duration(seconds: canAddToAlbum ? 5 : 3),
+          action: canAddToAlbum && remoteAlbumNotifier != null
+              ? SnackBarAction(
+                  label: 'アルバムに追加',
+                  onPressed: () {
+                    unawaited(
+                      remoteAlbumNotifier
+                          .addAssets(currentAlbum.id, [remoteAssetId])
+                          .then((_) {})
+                          .catchError((_) {}),
+                    );
+                  },
+                )
+              : null,
         ),
       );
     }
@@ -165,12 +184,71 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
       child: Column(
         spacing: 4,
         children: [
+          if (!isCasting && !isPlaying && isLoaded && Platform.isAndroid && widget.asset != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      _hideTimer.reset();
+                      notifier.seekRelative(const Duration(milliseconds: -100), fallbackDuration: duration);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.3), width: 0.8),
+                      ),
+                      child: const Text(
+                        '-0.1s',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      _hideTimer.reset();
+                      notifier.seekRelative(const Duration(milliseconds: 100), fallbackDuration: duration);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.3), width: 0.8),
+                      ),
+                      child: const Text(
+                        '+0.1s',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Row(
             children: [
               IconButton(
                 iconSize: 30,
                 padding: const EdgeInsets.all(6),
                 constraints: const BoxConstraints(),
+                style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                 icon: isFinished
                     ? const Icon(Icons.replay, color: Colors.white, shadows: VideoControls._controlShadows)
                     : AnimatedPlayPause(
@@ -185,6 +263,7 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                   iconSize: 22,
                   padding: const EdgeInsets.all(5),
                   constraints: const BoxConstraints(),
+                  style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                   icon: Icon(
                     isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                     color: Colors.white,
@@ -277,6 +356,7 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                     iconSize: 22,
                     padding: const EdgeInsets.all(6),
                     constraints: const BoxConstraints(),
+                    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                     tooltip: 'フレームを画像として保存',
                     icon: _isCapturing
                         ? const SizedBox(

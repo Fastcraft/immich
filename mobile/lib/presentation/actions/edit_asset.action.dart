@@ -15,6 +15,7 @@ import 'package:immich_mobile/presentation/pages/edit/editor.provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/image_provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/current_album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/websocket.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -48,8 +49,9 @@ class EditAssetAction extends AssetActionBuilder {
       if (!context.mounted) {
         return;
       }
+      final currentAlbum = ref.read(currentRemoteAlbumProvider);
       await Navigator.of(context).push<bool>(
-        MaterialPageRoute<bool>(builder: (_) => EditVideoPage(asset: asset)),
+        MaterialPageRoute<bool>(builder: (_) => EditVideoPage(asset: asset, currentAlbum: currentAlbum)),
       );
       return;
     }

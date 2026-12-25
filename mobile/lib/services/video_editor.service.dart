@@ -68,6 +68,7 @@ class VideoEditorService {
     int totalDurationMs = 0,
     bool flipHorizontal = false,
     bool flipVertical = false,
+    bool removeAudio = false,
     void Function(VideoEditProgress progress)? onProgress,
   }) async {
     _isCancelled = false;
@@ -129,6 +130,7 @@ class VideoEditorService {
         'rotationDegrees': rotationDegrees,
         'flipHorizontal': flipHorizontal,
         'flipVertical': flipVertical,
+        'removeAudio': removeAudio,
       });
 
       if (_isCancelled) {
